@@ -11,6 +11,7 @@ import path from 'node:path';
 import { sameName, splitFullName, isLeadershipTitle, countIndependent, normName } from './schema.js';
 import { readJson, writeJson, writeFileAtomic, runsDir, loadState, saveState } from './export.js';
 import { applyResearch } from './research.js';
+import { trace, clearTrace, TOOLS } from './trace.js';
 
 export const MAX_ITEMS = 500;
 export const DEFAULT_BATCH = 25;
@@ -451,7 +452,42 @@ export function applyGrokItem(lender, item, { runId = null, now = new Date().toI
   lender.grok = { checkedAt: now, runId, findings, sources: [...sources], applied, conflicts };
   lender.stages = { ...(lender.stages || {}), grok: now };
   applyResearch(lender, now);
+  traceGrokItem(lender, item, applied, conflicts);
   return { applied, conflicts };
+}
+
+const GROK_FIELD_OF = [
+  [/^decisionMaker/, 'owner'], [/^linkedin\.owner/, 'owner_linkedin'], [/^linkedin\.company/, 'company_linkedin'],
+  [/^(socials|ownerSocials)\./, 'socials'], [/^contacts\.owner\.email/, 'owner_email'], [/^contacts\.owner\.phone/, 'owner_phone'],
+  [/^signals\.googleAds/, 'google_ads'], [/^signals\.traffic/, 'traffic'],
+];
+const GROK_CONFLICT_OF = [
+  [/^(decision maker|Grok says .* is not the decision maker)/i, 'owner'], [/^owner LinkedIn/i, 'owner_linkedin'], [/^company LinkedIn/i, 'company_linkedin'],
+  [/^owner email/i, 'owner_email'], [/^owner phone/i, 'owner_phone'], [/^Google Ads/i, 'google_ads'], [/^(owner )?(instagram|facebook|x|youtube|tiktok)/i, 'socials'],
+];
+const firstUrl = (s) => (String(s).match(/https?:\/\/\S+/) || [null])[0];
+
+/** The Grok bot's answer for one lender as research-trail events (one per data point it touched or was asked about). */
+function traceGrokItem(lender, item, applied, conflicts) {
+  clearTrace(lender, 'grok');
+  const T = (field, result, detail, url) => trace(lender, { stage: 'grok', field, layer: 'Grok bot second opinion', tool: TOOLS.grok, result, detail, url });
+  const seen = new Set();
+  for (const a of applied) {
+    const f = GROK_FIELD_OF.find(([re]) => re.test(a))?.[1];
+    if (!f) continue;
+    seen.add(f);
+    T(f, /confirmed|source|published/.test(a) ? 'confirmed' : 'found', `Grok ${/confirmed|source/.test(a) ? 'confirmed our value' : 'added'}: ${a}`, null);
+  }
+  for (const c of conflicts) {
+    const f = GROK_CONFLICT_OF.find(([re]) => re.test(c))?.[1] || 'owner';
+    seen.add(f);
+    T(f, 'rejected', `disagreement kept for review (our value stays): ${c}`, firstUrl(c));
+  }
+  const asked = { owner: item?.decisionMakerName || item?.decisionMakerAgrees, owner_email: item?.ownerEmail, owner_phone: item?.ownerPhone, owner_linkedin: item?.ownerLinkedinUrl };
+  for (const f of ['owner', 'owner_email', 'owner_phone', 'owner_linkedin']) {
+    if (seen.has(f)) continue;
+    T(f, 'none', asked[f] ? 'answer gave nothing usable (no source page, or same as ours)' : 'Grok found nothing for this');
+  }
 }
 
 /**
@@ -513,6 +549,11 @@ export async function startGrokStage(state, runDir, { lenders, batchSize = DEFAU
     }
     batches.push({ batch, job });
     state.grok.batches.push(batch);
+    for (const l of group) {
+      clearTrace(l, 'grok');
+      trace(l, { stage: 'grok', field: 'owner', layer: 'Grok bot second opinion', tool: TOOLS.grok, result: batch.status === 'failed' ? 'failed' : 'skipped',
+        detail: batch.status === 'failed' ? `could not send to the Grok bot: ${batch.error}` : batch.mode === 'webhook' ? 'sent to the Grok bot; answer not back yet' : 'Grok job written for manual pasting; answer not imported yet' });
+    }
   }
   // Manual file always written (also handy as a record of what was asked in webhook mode; token hidden).
   const jobs = batches.map(({ job }) => ({ ...job, reportHeader: job.reportHeader ? 'Authorization: Bearer ••••' : null }));

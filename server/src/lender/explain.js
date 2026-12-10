@@ -1,0 +1,213 @@
+// "How we found this": for one lead, every data point with its final value and the ordered list of layers that
+// were tried (tool, result, detail, source URL). Pure (no Node APIs): used by the server and the browser.
+// Leads researched after the research trail existed have real events (lender.trace). For older leads the steps
+// are rebuilt from what the saved record holds (sources, notes, evidence) and are marked rebuilt: true.
+import { TRACE_FIELDS, TOOLS } from './trace.js';
+
+const PUBLISHED = /^(published|grok_published)/;
+
+function toolFor(source = '') {
+  const s = String(source).toLowerCase();
+  if (/^(website|site|author|team|about|contact|nmls|aapl|vcard|pdf)/.test(s)) return TOOLS.fetch;
+  if (/grok/.test(s)) return TOOLS.grok;
+  if (/sec|edgar|form ?d/.test(s)) return TOOLS.sec;
+  if (/llm|claude|haiku/.test(s)) return TOOLS.claude;
+  if (/smtp/.test(s)) return TOOLS.smtp;
+  if (/millionverifier/.test(s)) return TOOLS.millionverifier;
+  if (/wayback|archive/.test(s)) return TOOLS.wayback;
+  if (/search|mention|serp|web/.test(s)) return TOOLS.search;
+  if (/maps|gbp|render|browser|transparency/.test(s)) return TOOLS.browser;
+  if (/rule|template|computed/.test(s)) return TOOLS.rules;
+  return TOOLS.fetch;
+}
+const label = (s) => String(s || '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+// Notes like "contacts: owner email ..." -> the data point they are about.
+const NOTE_FIELDS = [
+  [/owner email|mailbox|catch-all|pattern/i, 'owner_email'],
+  [/owner phone/i, 'owner_phone'],
+  [/business email|info@|generic email/i, 'business_email'],
+  [/phone/i, 'business_phone'],
+  [/owner linkedin|linkedin\.com\/in/i, 'owner_linkedin'],
+  [/company linkedin|linkedin\.com\/company/i, 'company_linkedin'],
+  [/instagram|facebook|youtube|tiktok|socials?\b/i, 'socials'],
+  [/decision maker|owner|founder|ceo|people|register|sunbiz|form d/i, 'owner'],
+  [/ads transparency|google ads|ads tag/i, 'google_ads'],
+  [/gbp|google maps|maps /i, 'google_profile'],
+  [/traffic|tranco|common crawl/i, 'traffic'],
+  [/site unreachable|site not checked|website|parked/i, 'marketing'],
+  [/loans?|activity|recorded/i, 'activity'],
+  [/type|broker|bank|credit union|not a lender/i, 'type'],
+];
+function noteField(text) {
+  for (const [re, f] of NOTE_FIELDS) if (re.test(text)) return f;
+  return null;
+}
+function noteResult(text) {
+  if (/captcha|blocked|403|429|unusual traffic|challenge/i.test(text)) return 'blocked';
+  if (/fail|error|timeout|timed out|unreachable|not readable|not loaded/i.test(text)) return 'failed';
+  if (/skipped|not searched|not checked|no domain/i.test(text)) return 'skipped';
+  if (/conflict|rejected|ignored|wrong|dropped|not used|guess/i.test(text)) return 'rejected';
+  return 'none';
+}
+
+/** Steps rebuilt from the saved record for one field (older leads without a research trail). */
+function rebuilt(l, field) {
+  const ev = [];
+  const add = (layer, tool, result, detail, url) => ev.push({ stage: null, field, layer, tool, result, detail: detail || null, url: url || null, rebuilt: true });
+  const c = l.contacts || {};
+  switch (field) {
+    case 'website':
+      for (const d of l.discoveredFrom || []) add(`Discovered on ${label(d.source)}`, toolFor(d.source), 'found', d.detail, d.url);
+      if (l.website) add('Lender website', TOOLS.rules, 'found', l.website, l.website);
+      break;
+    case 'type':
+      if (l.type) add('Lender type check', (l.typeEvidence?.reasons || []).some((r) => /^claude/i.test(r)) ? TOOLS.claude : TOOLS.rules, l.type === 'direct_lender' ? 'found' : 'rejected', `${label(l.type)}${l.typeEvidence?.confidence ? ` (confidence ${l.typeEvidence.confidence})` : ''}${l.typeEvidence?.reasons?.length ? `: ${l.typeEvidence.reasons.slice(0, 4).join('; ')}` : ''}`, l.typeEvidence?.url);
+      break;
+    case 'hq':
+      if (l.hq?.city || l.hq?.state) add('Location', toolFor(l.hq?.source), 'found', [l.hq.address, l.hq.city, l.hq.state].filter(Boolean).join(', '), l.hq?.url);
+      break;
+    case 'activity':
+      if (l.activity) add(`Recorded loans (${label(l.activity.source || 'public records')})`, toolFor(l.activity.source), 'found', `${l.activity.loans ?? '?'} loans${l.activity.period ? ` in ${l.activity.period}` : ''}`, l.activity.url);
+      break;
+    case 'owner': {
+      const dm = l.decisionMaker;
+      for (const p of l.people || []) {
+        const isDm = dm && p.name === dm.name;
+        for (const s of p.sources || []) add(label(s.source) || 'Source', toolFor(s.source), isDm ? 'found' : 'none', `${p.name}${p.title ? `, ${p.title}` : ''}${s.detail ? ` (${s.detail})` : ''}${isDm ? '' : ' - not chosen as decision maker'}`, s.url);
+      }
+      if (dm && !(l.people || []).some((p) => p.name === dm.name)) for (const s of dm.sources || []) add(label(s.source) || 'Source', toolFor(s.source), 'found', `${dm.name}${dm.title ? `, ${dm.title}` : ''}`, s.url);
+      if (dm) add('Decision', TOOLS.rules, dm.confirmed ? 'confirmed' : 'found', dm.confirmed ? `${dm.name} confirmed by 2+ independent sources` : `${dm.name} from one source only (not yet confirmed)`);
+      break;
+    }
+    case 'owner_linkedin':
+      if (l.linkedin?.owner?.url) add(`LinkedIn profile (${label(l.linkedin.owner.source || 'search result')})`, toolFor(l.linkedin.owner.source || 'search'), l.linkedin.owner.confidence === 'confirmed' ? 'confirmed' : 'found', l.linkedin.owner.confidence, l.linkedin.owner.url);
+      break;
+    case 'company_linkedin':
+      if (l.linkedin?.company?.url) add(`Company LinkedIn (${label(l.linkedin.company.source || 'search result')})`, toolFor(l.linkedin.company.source || 'search'), l.linkedin.company.confidence === 'confirmed' ? 'confirmed' : 'found', l.linkedin.company.confidence, l.linkedin.company.url);
+      break;
+    case 'owner_email': {
+      const e = c.owner?.email;
+      if (e?.value) {
+        const real = e.status !== 'invalid' && (e.status === 'verified' || (PUBLISHED.test(e.source || '') && e.url));
+        if (real) add(PUBLISHED.test(e.source || '') ? `Published address (${label(e.source)})` : 'Mailbox check', toolFor(e.source), e.status === 'verified' ? 'confirmed' : 'found', `${e.value} (${label(e.status)})`, e.url);
+        else add('Name-pattern address', TOOLS.rules, 'rejected', `a pattern guess (${label(e.status)}) was not used: not published anywhere and the mailbox could not be confirmed`);
+      }
+      break;
+    }
+    case 'owner_phone': {
+      const p = c.owner?.phone;
+      if (p) add(`Owner phone (${label(p.source)})`, toolFor(p.source), p.confidence === 'confirmed' ? 'confirmed' : 'found', `${p.e164 || p.value}${p.confidence ? ` (${p.confidence})` : ''}`, p.url);
+      break;
+    }
+    case 'business_email':
+      for (const e of c.business?.emails || []) add(`Business email (${label(e.source)})`, toolFor(e.source), e.status === 'invalid' || e.status === 'guess' ? 'rejected' : e.status === 'verified' ? 'confirmed' : 'found', `${e.value} (${label(e.status || 'unchecked')})`, e.url);
+      break;
+    case 'business_phone':
+      for (const p of c.business?.phones || []) add(`Business phone (${label(p.source)})`, toolFor(p.source), 'found', `${p.e164 || p.value}${p.type ? ` (${label(p.type)})` : ''}`, p.url);
+      break;
+    case 'socials':
+      for (const [k, v] of Object.entries(l.socials || {})) if (v) add(`${label(k)} profile`, TOOLS.fetch, 'found', v, v);
+      break;
+    case 'google_ads': {
+      const g = l.signals?.googleAds;
+      if (g) add('Google Ads check', TOOLS.browser, g.running == null ? 'none' : g.basis === 'transparency_center' ? 'confirmed' : 'found', g.evidence, g.url);
+      break;
+    }
+    case 'google_profile': {
+      const g = l.signals?.gbp;
+      if (g) add('Google Maps search', TOOLS.browser, 'found', `${g.rating ?? '-'} stars, ${g.reviews ?? 0} reviews${g.name ? ` (${g.name})` : ''}`, g.url);
+      else if (l.signals?.gbpChecked) add('Google Maps search', TOOLS.browser, 'none', l.signals.gbpEvidence || 'no matching profile');
+      break;
+    }
+    case 'traffic': {
+      const t = l.signals?.traffic;
+      if (t) add('Traffic estimate (Tranco, Common Crawl, Wayback, RDAP)', TOOLS.fetch, t.tier ? 'found' : 'none', t.evidence);
+      break;
+    }
+    case 'marketing': {
+      const s = l.signals?.site;
+      if (s) add('Lender website pages', TOOLS.fetch, s.reachable ? 'found' : s.reachable === false ? 'failed' : 'none', s.evidence || [s.https ? 'https' : null, s.hasForm ? 'form' : null, s.hasApply ? 'apply button' : null].filter(Boolean).join(', '), l.website);
+      break;
+    }
+    case 'grade':
+      if (l.score?.grade) add('Scoring rules (points)', TOOLS.rules, 'found', `grade ${l.score.grade}, ${l.score.points} points: ${(l.score.reasons || []).slice(0, 6).join('; ')}`);
+      if (l.score?.whyFit) add('Why-they-fit sentence', l.score.whySource === 'claude' ? TOOLS.claude : TOOLS.rules, 'found', l.score.whySource === 'claude' ? 'written by Claude' : 'template');
+      break;
+    case 'blocked':
+      add('Qualify rules', TOOLS.rules, l.blocked ? 'rejected' : 'found', l.blocked ? `blocked: ${label(typeof l.blocked === 'object' ? l.blocked.reason || JSON.stringify(l.blocked) : l.blocked)}` : 'kept (small direct lender)');
+      break;
+    default:
+  }
+  // Notes the stages left (failures, skips, conflicts) for this field.
+  for (const n of l.notes || []) {
+    const text = String(n);
+    if (noteField(text.replace(/^[a-z]+:\s*/i, '')) !== field) continue;
+    const stage = (text.match(/^([a-z]+):/i) || [])[1] || null;
+    ev.push({ stage, field, layer: stage ? `${label(stage)} note` : 'Note', tool: /^grok/i.test(text) ? TOOLS.grok : TOOLS.rules, result: noteResult(text), detail: text.replace(/^[a-z]+:\s*/i, '').slice(0, 300), url: (text.match(/https?:\/\/\S+/) || [null])[0], rebuilt: true });
+  }
+  return ev;
+}
+
+/** Final shown value of a field (or null). */
+function finalValue(l, field) {
+  const c = l.contacts || {};
+  const e = c.owner?.email;
+  switch (field) {
+    case 'website': return l.website || null;
+    case 'type': return l.type ? label(l.type) : null;
+    case 'hq': return [l.hq?.city, l.hq?.state].filter(Boolean).join(', ') || null;
+    case 'activity': return l.activity ? `${l.activity.loans ?? '?'} loans${l.activity.period ? ` in ${l.activity.period}` : ''}` : null;
+    case 'owner': return l.decisionMaker ? `${l.decisionMaker.name}${l.decisionMaker.title ? `, ${l.decisionMaker.title}` : ''}` : null;
+    case 'owner_linkedin': return l.linkedin?.owner?.url || null;
+    case 'company_linkedin': return l.linkedin?.company?.url || null;
+    case 'owner_email': return e?.value && e.status !== 'invalid' && (e.status === 'verified' || (PUBLISHED.test(e.source || '') && e.url)) ? e.value : null;
+    case 'owner_phone': return c.owner?.phone ? c.owner.phone.e164 || c.owner.phone.value : null;
+    case 'business_email': return (c.business?.emails || []).filter((x) => !['guess', 'invalid'].includes(x.status)).map((x) => x.value).join(', ') || null;
+    case 'business_phone': return (c.business?.phones || []).map((x) => x.e164 || x.value).join(', ') || null;
+    case 'socials': return Object.entries(l.socials || {}).filter(([, v]) => v).map(([k]) => k).join(', ') || null;
+    case 'google_ads': { const g = l.signals?.googleAds; return g ? (g.running === true ? 'running' : g.running === false ? 'not running' : 'unknown') : null; }
+    case 'google_profile': { const g = l.signals?.gbp; return g ? `${g.rating ?? '-'} stars, ${g.reviews ?? 0} reviews` : null; }
+    case 'traffic': return l.signals?.traffic?.tier || null;
+    case 'marketing': { const s = l.signals?.site; return s ? (s.reachable ? 'site read' : 'site not reachable') : null; }
+    case 'grade': return l.score?.grade ? `${l.score.grade} (${l.score.points} points)` : null;
+    case 'blocked': return l.blocked ? `blocked: ${label(typeof l.blocked === 'object' ? l.blocked.reason || '' : l.blocked)}` : 'kept';
+    default: return null;
+  }
+}
+
+const PRIMARY_STAGES = {
+  website: ['discover', 'qualify'], type: ['discover', 'qualify'], hq: ['discover', 'qualify'], activity: ['discover', 'qualify'], blocked: ['discover', 'qualify'],
+  owner: ['people'], owner_linkedin: ['people', 'contacts'],
+  owner_email: ['contacts'], owner_phone: ['contacts'], business_email: ['contacts'], business_phone: ['contacts'], company_linkedin: ['contacts'], socials: ['contacts'],
+  google_ads: ['signals'], google_profile: ['signals'], traffic: ['signals'], marketing: ['signals'], grade: ['score'],
+};
+
+/**
+ * explainLead(lender) -> [{ field, label, value, outcome: 'confirmed'|'found'|'not found', rebuilt, steps: [event] }]
+ * steps are in the order they happened; outcome comes from the final value and the strongest step.
+ */
+export function explainLead(l = {}) {
+  const out = [];
+  for (const [field, name] of Object.entries(TRACE_FIELDS)) {
+    const recorded = Array.isArray(l.trace) ? l.trace.filter((e) => e.field === field) : [];
+    // The field's own stage ran before the trail existed (e.g. only Grok is recorded): rebuild that part.
+    const ownStageRecorded = recorded.some((e) => (PRIMARY_STAGES[field] || []).includes(e.stage));
+    const steps = ownStageRecorded ? recorded : [...rebuilt(l, field).filter((e) => !/^grok/i.test(e.stage || '') || !recorded.length), ...recorded];
+    if (!steps.length) {
+      steps.push({ stage: null, field, layer: 'No record', tool: TOOLS.rules, result: 'none', rebuilt: true, url: null,
+        detail: Array.isArray(l.trace) && l.trace.length ? 'no layer reported anything for this data point' : 'nothing saved for this data point (lead researched before the research trail existed)' });
+    }
+    const value = finalValue(l, field);
+    const outcome = !value ? 'not found' : steps.some((s) => s.result === 'confirmed') ? 'confirmed' : 'found';
+    out.push({ field, label: name, value, outcome, rebuilt: steps.some((x) => x.rebuilt), steps });
+  }
+  return out;
+}
+
+/** Counts of step results for one field (for the compact summary line). */
+export function stepCounts(steps = []) {
+  const n = {};
+  for (const s of steps) n[s.result] = (n[s.result] || 0) + 1;
+  return n;
+}

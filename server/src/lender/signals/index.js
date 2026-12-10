@@ -9,6 +9,7 @@ import { collectTags } from './tags.js';
 import { checkAdsTransparency, combineAds } from './googleAds.js';
 import { findGbp } from './gbp.js';
 import { collectTraffic } from './traffic.js';
+import { trace, clearTrace, TOOLS } from '../trace.js';
 
 export { analyzeSite } from './site.js';
 export { detectTags } from './tags.js';
@@ -35,8 +36,11 @@ export async function collectSignals(lender, opts = {}) {
   lender.signals = lender.signals || {};
   if (!lender.domain && lender.website) lender.domain = rootDomainOf(lender.website);
   const domain = lender.domain;
+  clearTrace(lender, 'signals');
+  const T = (field, layer, tool, result, detail, url) => trace(lender, { stage: 'signals', field, layer, tool, result, detail, url });
   if (!domain) {
     lender.notes.push('signals: no domain/website, signals skipped');
+    for (const f of ['google_ads', 'google_profile', 'traffic', 'marketing']) T(f, 'Signals stage', TOOLS.rules, 'skipped', 'no website / domain for this lender');
     lender.stages = { ...(lender.stages || {}), signals: new Date().toISOString() };
     return lender;
   }
@@ -59,6 +63,17 @@ export async function collectSignals(lender, opts = {}) {
     }
   }
   lender.signals.site = site;
+  {
+    const homeUrl = homePage?.url || site.url || lender.website || null;
+    if (!fetched) T('marketing', 'Lender website pages', TOOLS.fetch, 'failed', 'could not load the site', homeUrl);
+    else if (site.reachable === false) T('marketing', 'Lender website pages', TOOLS.fetch, site.parked ? 'rejected' : 'failed', site.parked ? 'domain is parked (no real site)' : `site unreachable: ${site.evidence || ''}`, homeUrl);
+    else if (site.reachable == null) T('marketing', 'Lender website pages', TOOLS.fetch, 'none', `not checked: ${site.evidence || ''}`, homeUrl);
+    else {
+      const rendered = (fetched.pages || []).some((p) => p.kind === 'home_rendered');
+      T('marketing', 'Lender website pages', TOOLS.fetch, 'found', `${(fetched.pages || []).length} page(s) read; https ${site.https ? 'yes' : 'no'}, phone on site ${site.hasPhone ? 'yes' : 'no'}, form ${site.hasForm ? 'yes' : 'no'}, apply button ${site.hasApply ? 'yes' : 'no'}, mobile ${site.mobileViewport ? 'yes' : 'no'}${site.copyrightYear ? `, copyright ${site.copyrightYear}` : ''}${site.platform ? `, built on ${site.platform}` : ''}`, homeUrl);
+      if (rendered) T('marketing', 'Rendered homepage (JavaScript)', TOOLS.browser, 'found', 'static page had no phone; checked the browser-rendered page', homeUrl);
+    }
+  }
   if (site.reachable === false) lender.notes.push(`signals: site unreachable (${site.evidence})`);
   if (site.reachable == null) lender.notes.push(`signals: site not checked (${site.evidence})`);
 
@@ -66,12 +81,20 @@ export async function collectSignals(lender, opts = {}) {
   const tagPages = site.reachable ? (fetched?.pages || []).filter((p) => p.kind === 'home' || p.kind === 'contact') : [];
   const tags = await step('tags', () => collectTags(tagPages));
   if (tags) lender.signals.tags = tags;
+  if (!tagPages.length) T('google_ads', 'Tracking tags on the site', TOOLS.fetch, 'skipped', 'site not readable');
+  else if (!tags) T('google_ads', 'Tracking tags on the site', TOOLS.fetch, 'failed', 'tag scan failed');
+  else T('google_ads', 'Tracking tags on the site', TOOLS.fetch, tags.googleAds ? 'found' : 'none', tags.googleAds ? `Google Ads tag present (${tags.googleAds})` : 'no Google Ads tag on home/contact pages', tagPages[0]?.url);
 
   // 3. Google Ads
   if (!skip.has('ads')) {
     const atc = await step('ads transparency', () => checkAdsTransparency(domain));
     lender.signals.googleAds = combineAds(domain, atc, site.reachable ? tags : null);
     if (atc && !atc.ok) lender.notes.push(`signals: ads transparency not readable (${atc.error})`);
+    const ga = lender.signals.googleAds;
+    if (!atc) T('google_ads', 'Google Ads Transparency Center', TOOLS.browser, 'failed', 'lookup errored', ga?.url);
+    else if (!atc.ok) T('google_ads', 'Google Ads Transparency Center', TOOLS.browser, /captcha|429|blocked|unusual/i.test(atc.error || '') ? 'blocked' : 'failed', atc.error, ga?.url);
+    else T('google_ads', 'Google Ads Transparency Center', TOOLS.browser, ga?.adCount > 0 ? 'found' : 'none', ga?.adCount > 0 ? `${ga.adCount} ad(s)${ga.lastShown ? `, last shown ${ga.lastShown}` : ''}` : '0 ads for this domain', ga?.url);
+    T('google_ads', 'Decision', TOOLS.rules, ga?.running == null ? 'none' : ga.basis === 'transparency_center' ? 'confirmed' : 'found', ga?.evidence, ga?.url);
   }
 
   // 4. Google Business Profile
@@ -80,6 +103,12 @@ export async function collectSignals(lender, opts = {}) {
     const company = lender.company || (home ? guessCompany(home.html) : null);
     const phones = [...(lender.contacts?.business?.phones || []).map((p) => p.e164 || p.value), ...(site.phones || []).map((p) => p.e164)];
     const r = await step('gbp', () => findGbp({ ...lender, company }, { phones, onLog: log }));
+    if (!company) T('google_profile', 'Google Maps search', TOOLS.browser, 'skipped', 'no company name to search');
+    else if (!r) T('google_profile', 'Google Maps search', TOOLS.browser, 'failed', 'search errored');
+    else if (r.failed) T('google_profile', 'Google Maps search', TOOLS.browser, /captcha|unusual|blocked/i.test(r.evidence || '') ? 'blocked' : 'failed', r.evidence);
+    else if (r.gbp) T('google_profile', 'Google Maps search', TOOLS.browser, 'found', r.evidence || `${r.gbp.rating ?? '-'} stars, ${r.gbp.reviews ?? 0} reviews`, r.gbp.url || r.gbp.mapsUrl || null);
+    else T('google_profile', 'Google Maps search', TOOLS.browser, 'none', r.evidence || `no matching profile for "${company}"`);
+    if (r?.altWebsites?.length) T('google_profile', 'Website match check', TOOLS.rules, 'rejected', `Maps profile "${company}" points to ${r.altWebsites.join(', ')}, not ${domain}`);
     if (r) {
       lender.signals.gbp = r.failed ? null : r.gbp;
       lender.signals.gbpChecked = !r.failed; // true = Maps was searched; gbp null then means "no matching profile"
@@ -96,6 +125,14 @@ export async function collectSignals(lender, opts = {}) {
   if (!skip.has('traffic')) {
     const t = await step('traffic', () => collectTraffic(lender, { siteUrl: site.url || null, reachable: site.reachable }));
     if (t) lender.signals.traffic = t;
+    if (!t) T('traffic', 'Traffic estimate', TOOLS.rules, 'failed', 'traffic lookups errored');
+    else {
+      T('traffic', 'Tranco top-sites list', TOOLS.fetch, t.trancoRank ? 'found' : 'none', t.trancoRank ? `rank ${t.trancoRank}` : 'not in the top-1M list (small site)', 'https://tranco-list.eu/');
+      T('traffic', 'Common Crawl web graph', TOOLS.fetch, t.ccRank ? 'found' : t.ccInGraph === false ? 'none' : 'none', t.ccRank ? `link-popularity rank ${t.ccRank}${t.ccPercentile != null ? ` (beats ${t.ccPercentile}% of domains)` : ''}` : 'no crawled page links to the domain');
+      T('traffic', 'Wayback Machine captures', TOOLS.wayback, t.waybackDays12m != null ? 'found' : 'none', t.waybackDays12m != null ? `${t.waybackDays12m} capture day(s) in 12 months${t.onlineSince ? `, online since ${t.onlineSince}` : ''}` : 'no capture data', `https://web.archive.org/web/*/${domain}`);
+      T('traffic', 'Domain registration (RDAP)', TOOLS.fetch, t.domainRegistered ? 'found' : 'none', t.domainRegistered ? `registered ${t.domainRegistered}` : 'registration date not public', `https://rdap.org/domain/${domain}`);
+      T('traffic', 'Decision', TOOLS.rules, t.tier ? 'found' : 'none', t.evidence);
+    }
   }
 
   lender.stages = { ...(lender.stages || {}), signals: new Date().toISOString() };

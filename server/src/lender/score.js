@@ -242,6 +242,8 @@ Reply with the sentence only.`;
  * scoreLender(lender, opts?) -> same lender with lender.score = { grade, points, reasons, whyFit, caps }.
  * opts: { llm?: boolean (default true) }
  */
+import { trace, clearTrace, TOOLS } from './trace.js';
+
 export async function scoreLender(lender, opts = {}) {
   fillHq(lender); fillRecency(lender);
   const r = computeScore(lender, opts.weights || WEIGHTS);
@@ -250,5 +252,10 @@ export async function scoreLender(lender, opts = {}) {
   if (!whyFit) { whyFit = templateWhyFit(r.facts, r.grade); whySource = whyFit ? 'template' : null; }
   lender.score = { grade: r.grade, points: r.points, reasons: [...r.reasons, ...r.caps.map((c) => `C: ${c}`), ...(r.grade === 'B' && r.notA.length ? [`not A: ${r.notA.join('; ')}`] : [])], whyFit, whySource, caps: r.caps };
   lender.stages = { ...(lender.stages || {}), score: new Date().toISOString() };
+  clearTrace(lender, 'score');
+  trace(lender, { stage: 'score', field: 'grade', layer: 'Scoring rules (points)', tool: TOOLS.rules, result: 'found',
+    detail: `grade ${r.grade}, ${r.points} points: ${[...r.reasons.slice(0, 6), ...r.caps.map((c) => `capped to C: ${c}`)].join('; ')}` });
+  trace(lender, { stage: 'score', field: 'grade', layer: 'Why-they-fit sentence', tool: whySource === 'claude' ? TOOLS.claude : TOOLS.rules,
+    result: whyFit ? 'found' : 'none', detail: whyFit ? `${whySource === 'claude' ? 'written by Claude' : 'template (Claude not used or unavailable)'}` : 'no sentence' });
   return lender;
 }

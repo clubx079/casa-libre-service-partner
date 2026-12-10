@@ -199,6 +199,12 @@ export async function runLenderPipeline(opts = {}) {
           result = await perLender(stage, fn, { filter });
           const n = state.lenders.filter((l) => !l.blocked && !filter(l)).length;
           if (n) { result.stats.cappedSkipped = n; log(`${stage}: ${n} lenders already C (marketing/site/type), not searched`); }
+          const { trace: tr, clearTrace: ct, TOOLS: TL } = await import('./trace.js');
+          const fields = stage === 'people' ? ['owner', 'owner_linkedin'] : ['owner_email', 'owner_phone', 'business_email', 'business_phone', 'company_linkedin', 'socials'];
+          for (const l of state.lenders.filter((x) => !x.blocked && !filter(x))) {
+            ct(l, stage);
+            for (const field of fields) tr(l, { stage, field, layer: `${stage === 'people' ? 'Owner' : 'Contact'} search`, tool: TL.rules, result: 'skipped', detail: `not searched: lender already graded C (${(l.score?.caps || []).join('; ')})` });
+          }
         }
       } else if (stage === 'rescore') {
         const fn = fns.scoreLender;

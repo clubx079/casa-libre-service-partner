@@ -3,6 +3,7 @@ import { Contact, Download } from 'lucide-react'
 import { Badge, Button, Card, Empty, ErrorBanner, inputClass, Modal, Page, StatTile, Tab } from '../ui.jsx'
 import { dateTime, num } from '../format.js'
 import { GRADE_FILTERS, SALES_STATUSES, statusInfo, filterLeads, sortLeads, leadKpis } from '../../../server/src/lender/leadView.js'
+import { explainLead, stepCounts } from '../../../server/src/lender/explain.js'
 
 // Every lender lead of this workspace (Lead Finder DB): filters, full research per lead with its sources,
 // sales status + call notes, CSV export of the filtered list (engine columns first, then the sales columns).
@@ -45,6 +46,58 @@ function Sources({ list }) {
   )
 }
 
+const RESULT_TONE = { confirmed: 'ok', found: 'ok', none: 'neutral', failed: 'bad', blocked: 'bad', skipped: 'warn', rejected: 'warn' }
+const RESULT_TEXT = { confirmed: 'confirmed', found: 'found', none: 'nothing', failed: 'failed', blocked: 'blocked', skipped: 'skipped', rejected: 'rejected' }
+const OUTCOME_TONE = { confirmed: 'ok', found: 'info', 'not found': 'neutral' }
+
+// Every data point: final value, then each layer tried in order (tool, what happened, source link).
+function ResearchTrail({ lender }) {
+  const [all, setAll] = useState(false)
+  const rows = useMemo(() => explainLead(lender), [lender])
+  const anyRebuilt = rows.some((r) => r.rebuilt)
+  return (
+    <div>
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+        <span>Each data point, every layer we tried in order, the tool it used, and what happened.</span>
+        <Button variant="small" onClick={() => setAll((v) => !v)}>{all ? 'Collapse all' : 'Expand all'}</Button>
+      </div>
+      {anyRebuilt && <p className="mb-2 text-[11px] text-muted">Steps marked "rebuilt" come from the saved record (sources and notes) because this lead was researched before the full step-by-step trail was recorded; re-running the lead records every layer.</p>}
+      <div className="divide-y divide-line rounded-[12px] border border-line">
+        {rows.map((r) => {
+          const n = stepCounts(r.steps)
+          const summary = Object.entries(n).map(([k, v]) => `${v} ${RESULT_TEXT[k] || k}`).join(', ')
+          return (
+            <details key={`${r.field}-${all}`} open={all} className="px-3 py-2">
+              <summary className="cursor-pointer list-none">
+                <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                  <b className="text-ink">{r.label}</b>
+                  <Badge tone={OUTCOME_TONE[r.outcome]}>{r.outcome}</Badge>
+                  <span className="break-all text-body">{r.value || ''}</span>
+                  <span className="ml-auto text-[11px] text-muted">{r.steps.length} step{r.steps.length === 1 ? '' : 's'}{summary ? `: ${summary}` : ''}</span>
+                </div>
+              </summary>
+              <ol className="ml-5 mt-2 list-decimal space-y-1.5 text-[12px]">
+                {r.steps.map((st, i) => (
+                  <li key={i}>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone={RESULT_TONE[st.result] || 'neutral'}>{RESULT_TEXT[st.result] || st.result}</Badge>
+                      <span className="font-semibold text-ink">{st.layer}</span>
+                      {st.tool && <span className="text-muted">via {st.tool}</span>}
+                      {st.stage && <span className="text-muted">- stage {st.stage}</span>}
+                      {st.rebuilt && <span className="text-[10px] uppercase tracking-wider text-muted">rebuilt</span>}
+                    </div>
+                    {(st.detail || st.url) && <div className="text-body">{st.detail} {st.url && <A href={st.url}>[source]</A>}</div>}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 function LeadDetail({ api, id, onSaved }) {
   const [lead, setLead] = useState(null)
   const [err, setErr] = useState(null)
@@ -71,7 +124,8 @@ function LeadDetail({ api, id, onSaved }) {
   const l = lead.data || {}
   const s = l.signals || {}; const c = l.contacts || {}; const o = l.decisionMaker
   const ads = s.googleAds || {}; const g = s.gbp; const t = s.traffic || {}; const site = s.site || {}; const tags = s.tags || {}
-  const oe0 = c.owner?.email; const oe = oe0 && oe0.status !== 'invalid' && (oe0.status === 'verified' || (/^(published|grok_published)/.test(oe0.source || '') && oe0.url)) ? oe0 : null; // never show guesses const op = c.owner?.phone; const act = l.activity; const rs = l.research || {}
+  const oe0 = c.owner?.email; const oe = oe0 && oe0.status !== 'invalid' && (oe0.status === 'verified' || (/^(published|grok_published)/.test(oe0.source || '') && oe0.url)) ? oe0 : null // never show guesses
+  const op = c.owner?.phone; const act = l.activity; const rs = l.research || {}
 
   return (
     <div>
@@ -182,6 +236,10 @@ function LeadDetail({ api, id, onSaved }) {
         <ul className="ml-4 list-disc space-y-0.5 text-[12px]">
           {(l.discoveredFrom || []).map((d, i) => <li key={i}>{nice(d.source)}{d.detail ? ` - ${d.detail}` : ''} <A href={d.url}>[link]</A></li>)}
         </ul>
+      </Section>
+
+      <Section title="How we found each data point">
+        <ResearchTrail lender={l} />
       </Section>
 
       {(l.notes || []).length > 0 && (
