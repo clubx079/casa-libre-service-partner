@@ -4,17 +4,19 @@
 // (website / register / SEC / search / NMLS / Grok) name the same full name. A blank beats a wrong value.
 import * as cheerio from 'cheerio';
 import { companyNames } from '../../enrich/website.js';
+import { companyMatch, domainLabelOf } from '../../enrich/linkedin.js';
 import { webSearch } from '../../enrich/people.js';
 import { memo } from './cache.js';
 import { loadLenderSite } from './site.js';
 import { findWebsitePeople } from './website.js';
 import { findRegisterPeople } from './registers/index.js';
-import { findSecPeople } from './sec.js';
+import { findSecPeople, confirmSecPeople } from './sec.js';
 import { searchLinkedIn, judgeProfileResults } from './linkedin.js';
-import { findAaplListing } from './aapl.js';
+import { findAaplListing, aaplListingUrls } from './aapl.js';
 import { findMentions } from './mentions.js';
 import { lenderLocation } from './location.js';
-import { cleanPersonName, isPersonName, leadershipRoleCount, leadershipTitle, sameFullName, splitFirstLast, tidyTitle } from './names.js';
+import { cleanPersonName, companyVariants, isPersonName, leadershipRoleCount, leadershipTitle, sameFullName, splitFirstLast, tidyTitle } from './names.js';
+import { trace, clearTrace, TOOLS } from '../trace.js';
 
 // Source name -> independence family (kept in line with lender/schema.js sourceFamily()).
 export function familyOf(source) {
@@ -78,12 +80,24 @@ export function addPersonEvidence(lender, { name, title: rawTitle, source, url }
   return p;
 }
 
-function personView(p) {
+/**
+ * "CEO & Co-Founder of Luster" on the lender's advisors page: a leadership title at ANOTHER company.
+ * True when the title ends in "of/at <Capitalised name>" that is not the lender. Exported for tests.
+ */
+export function titleAtOtherCompany(title, lender) {
+  const m = String(title || '').match(/\b(?:of|at|@)\s+((?:the\s+)?[A-Z0-9][^,;|()]{1,60})$/);
+  if (!m || /^the\s/i.test(m[1])) return false;
+  const aliases = [...companyVariants(lender?.company), lender?.domain].filter(Boolean);
+  return companyMatch(m[1], aliases, domainLabelOf(lender?.domain)) < 0.9;
+}
+
+function personView(p, lender = null) {
   const fams = new Set(p.sources.map((s) => familyOf(s.source)));
   let best = null;
   for (const s of p.sources) {
     const lt = leadershipTitle(s.detail, { register: LEGAL_FAMILIES.has(familyOf(s.source)) });
-    if (!lt) continue;
+    // (Filings say "Managing Member of <the manager LLC>": that is still the lender's boss, so legal sources are exempt.)
+    if (!lt || (lender && !LEGAL_FAMILIES.has(familyOf(s.source)) && titleAtOtherCompany(s.detail, lender))) continue;
     const pref = NAME_PREF.indexOf(familyOf(s.source));
     if (!best || lt.rank > best.rank || (lt.rank === best.rank && pref < best.pref)) best = { ...lt, title: s.detail, pref };
   }
@@ -92,17 +106,18 @@ function personView(p) {
 
 /** Leaders worth a web check: the decision maker first, then other titled leaders (max 2), fewest families first. */
 export function mentionTargets(lender) {
-  const views = (lender.people || []).map((p) => ({ p, ...personView(p) })).filter((v) => v.best);
+  const views = (lender.people || []).map((p) => ({ p, ...personView(p, lender) })).filter((v) => v.best);
   const dm = lender.decisionMaker;
   views.sort((a, b) => (dm ? (sameFullName(b.p.name, dm.name) - sameFullName(a.p.name, dm.name)) : 0) || (a.fams.size - b.fams.size));
   return views.filter((v) => v.fams.size < 4).slice(0, dm ? 1 : 2).map((v) => v.p.name);
 }
 
 /**
- * Recompute decisionMaker + people titles from lender.people evidence (call again after adding Grok evidence).
+ * Pick the decision maker from lender.people evidence. Returns { dm, why, leaders } without changing the record
+ * (why = the reason when nobody is picked).
  */
-export function recomputeDecisionMaker(lender) {
-  const views = (lender.people || []).map((p) => ({ p, ...personView(p) }));
+export function chooseDecisionMaker(lender) {
+  const views = (lender.people || []).map((p) => ({ p, ...personView(p, lender) }));
   for (const { p, best } of views) {
     // Display name from the most human source; title = best leadership title, else the first title seen.
     const byPref = [...p.sources].sort((a, b) => NAME_PREF.indexOf(familyOf(a.source)) - NAME_PREF.indexOf(familyOf(b.source)));
@@ -116,34 +131,64 @@ export function recomputeDecisionMaker(lender) {
   leaders.sort((a, b) => (b.confirmed - a.confirmed) || (a.searchOnly - b.searchOnly) || (b.fams.size - a.fams.size)
     || (b.best.rank - a.best.rank) || (leadershipRoleCount(b.best.title) - leadershipRoleCount(a.best.title)));
   const top = leaders[0];
-  if (!top) { lender.decisionMaker = null; return lender; }
+  if (!top) {
+    const n = (lender.people || []).length;
+    return { dm: null, leaders, why: n ? `${n} people found, none with an owner / founder / CEO / president / principal title` : 'nobody found' };
+  }
   // Only search results, and they name different "owners": likely namesakes; a blank beats a wrong value.
-  if (top.searchOnly && leaders.filter((l) => l.searchOnly).length > 1) { lender.decisionMaker = null; return lender; }
+  if (top.searchOnly && leaders.filter((l) => l.searchOnly).length > 1) {
+    return { dm: null, leaders, why: `only web-search results, naming different people (${leaders.filter((l) => l.searchOnly).map((l) => l.p.name).slice(0, 3).join(', ')}): likely namesakes` };
+  }
   // Several people tied on a generic title from one filing ("Executive Officer" x4): no way to tell who
   // runs the company, so leave it blank for the Grok check instead of picking one at random.
   // The same holds when web mentions confirm each of two equal "Principal"s: confirmation says they work
   // there, not which one owns it.
   const tied = leaders.filter((l) => l.confirmed === top.confirmed && l.fams.size === top.fams.size && l.best.rank === top.best.rank);
   const mentionOnly = (l) => l.confirmed && [...l.fams].filter((f) => f !== 'search').length < 2;
-  if (tied.length > 1 && top.best.rank < 88 && (!top.confirmed || tied.every(mentionOnly))) { lender.decisionMaker = null; return lender; }
+  if (tied.length > 1 && top.best.rank < 88 && (!top.confirmed || tied.every(mentionOnly))) {
+    return { dm: null, leaders, why: `tie: ${tied.map((l) => `${l.p.name} (${l.best.title})`).slice(0, 3).join(', ')} have equal titles and evidence; no way to tell who owns it` };
+  }
+  // Two co-equal partners named by the same site AND the same register/filing with the same title: an extra
+  // web-search hit for one of them (a LinkedIn profile, a podcast) says nothing about who owns the company.
+  const legal = (l) => [...l.fams].filter((f) => f !== 'search').sort().join('+');
+  const coEqual = leaders.filter((l) => l.confirmed === top.confirmed && l.best.rank === top.best.rank && legal(l) === legal(top));
+  if (coEqual.length > 1 && top.best.rank < 88 && legal(top).includes('+')) {
+    return { dm: null, leaders, why: `tie: ${coEqual.map((l) => `${l.p.name} (${l.best.title})`).slice(0, 3).join(', ')} are named alike by the same sources (${legal(top).replace(/\+/g, ', ')}); no way to tell who owns it` };
+  }
   const { firstName, lastName } = splitFirstLast(top.p.name);
-  lender.decisionMaker = {
-    name: top.p.name, firstName, lastName,
-    title: top.best.title,
-    sources: top.p.sources.map((s) => ({ source: s.source, url: s.url, detail: s.detail, ...(s.quote ? { quote: s.quote } : {}) })),
-    confirmed: top.confirmed,
+  return {
+    leaders,
+    why: null,
+    dm: {
+      name: top.p.name, firstName, lastName,
+      title: top.best.title,
+      sources: top.p.sources.map((s) => ({ source: s.source, url: s.url, detail: s.detail, ...(s.quote ? { quote: s.quote } : {}) })),
+      confirmed: top.confirmed,
+    },
   };
+}
+
+/**
+ * Recompute decisionMaker + people titles from lender.people evidence (call again after adding Grok evidence).
+ */
+export function recomputeDecisionMaker(lender) {
+  lender.decisionMaker = chooseDecisionMaker(lender).dm;
   return lender;
 }
+
+const T = (lender, field, layer, tool, result, detail, url) => trace(lender, { stage: 'people', field, layer, tool, result, detail, url });
+const short = (list, n = 4) => (list.length > n ? `${list.slice(0, n).join(', ')} +${list.length - n} more` : list.join(', '));
 
 /**
  * Find the lender's decision maker.
  * opts: { fetch, fetchJson, search, llm, render, offline, site, skip: { website, register, sec, linkedin, aapl, mentions } }
+ * Every layer leaves one research-trail event (lender.trace, field 'owner' / 'owner_linkedin').
  */
 export async function findDecisionMaker(lender, opts = {}) {
   lender.notes = lender.notes || [];
   lender.people = lender.people || [];
   lender.linkedin = lender.linkedin || { company: null, owner: null };
+  clearTrace(lender, 'people');
   const skip = opts.skip || {};
   const search = opts.search === undefined ? defaultSearch : opts.search;
   const note = (msg) => { if (!lender.notes.includes(`people: ${msg}`)) lender.notes.push(`people: ${msg}`); };
@@ -155,20 +200,46 @@ export async function findDecisionMaker(lender, opts = {}) {
   lender.people = lender.people
     .map((p) => ({ ...p, sources: (p.sources || []).filter((s) => !redo(s.source)) }))
     .filter((p) => p.sources.length);
+  const kept = lender.people.filter((p) => p.sources.length).map((p) => p.name);
+  if (kept.length) T(lender, 'owner', 'Earlier evidence (other stages, e.g. Grok)', TOOLS.rules, 'found', `kept from before: ${short(kept)}`);
 
   // 1. Website about/team pages.
   const site = opts.site || (skip.website ? null : await loadLenderSite(lender, opts).catch((e) => ({ error: e.message, team: [], all: [] })));
-  let web = { people: [], notes: [] };
+  let web = { people: [], notes: [], pages: [], statements: [], jsonLd: [] };
+  const SITE = 'Lender site about / team pages';
+  if (skip.website) T(lender, 'owner', SITE, TOOLS.fetch, 'skipped', 'website step turned off for this run');
+  else if (!site?.home) T(lender, 'owner', SITE, TOOLS.fetch, site?.blocked ? 'blocked' : 'failed', site?.error || 'website not loaded', lender.website || null);
   if (site && !skip.website) {
-    web = await findWebsitePeople(lender, { ...opts, site }).catch((e) => ({ people: [], notes: [`website: ${e.message}`] }));
+    web = await findWebsitePeople(lender, { ...opts, site, aliases: companyVariants(lender.company).slice(1) }).catch((e) => ({ people: [], notes: [`website: ${e.message}`], pages: [], statements: [], jsonLd: [] }));
     for (const p of web.people) addPersonEvidence(lender, { name: p.name, title: p.title, source: 'website', url: p.url });
     web.notes?.forEach(note);
     if (site.home && !site.team.length) note('website: no about/team page found');
+    if (site.home) {
+      if (web.jsonLd?.length) T(lender, 'owner', 'Lender site structured data (JSON-LD)', TOOLS.fetch, 'found', short(web.jsonLd), site.home.url);
+      if (!site.team.length) T(lender, 'owner', SITE, TOOLS.fetch, 'none', 'no about / team / leadership page found (menu, sitemap.xml, common paths)', site.home.url);
+      for (const pg of web.pages || []) {
+        const fromMap = (site.fromSitemap || []).some((u) => u.replace(/\/$/, '') === pg.url.replace(/\/$/, ''));
+        const where = fromMap ? ' (page found in sitemap.xml)' : '';
+        if (pg.leaders) T(lender, 'owner', SITE, TOOLS.fetch, 'found', `${short(pg.people)}${where}`, pg.url);
+        else T(lender, 'owner', SITE, TOOLS.fetch, 'none', `${pg.people?.length ? `${short(pg.people)}: no leadership title` : 'no named people with titles'}${where}`, pg.url);
+        if (pg.llm === 'checked') {
+          if (pg.dropped.length) T(lender, 'owner', 'Claude check of team page text', TOOLS.claude, 'rejected', `not staff of the lender per the page (testimonial / client / other company): ${short(pg.dropped)}`, pg.url);
+          else T(lender, 'owner', 'Claude check of team page text', TOOLS.claude, pg.llmOnly.length ? 'found' : 'none', pg.llmOnly.length ? `also named (grounded quote): ${short(pg.llmOnly)}` : 'agrees with the page reading', pg.url);
+        } else if (pg.llm === 'unavailable') T(lender, 'owner', 'Claude check of team page text', TOOLS.claude, 'skipped', 'Claude off or unavailable; page heuristics only', pg.url);
+      }
+      const st = web.statements || [];
+      if (st.length) for (const x of st.slice(0, 3)) T(lender, 'owner', 'Lender site statements ("Name, CEO of Company")', TOOLS.fetch, 'found', `${x.name} (${x.title}): "${x.quote}"`, x.url);
+      else T(lender, 'owner', 'Lender site statements ("Name, CEO of Company")', TOOLS.fetch, 'none', `no sentence tying a person to a leadership role at the company on ${site.all.length} own page(s)`, site.home.url);
+    }
   }
 
   // 1b. AAPL member listing (discovery stored its URL): member name, address, phone.
   const aapl = skip.aapl ? null : await findAaplListing(lender, opts).catch(() => null);
   if (aapl?.member) addPersonEvidence(lender, { name: aapl.member, title: null, source: 'aapl', url: aapl.url });
+  if (skip.aapl) T(lender, 'owner', 'AAPL member directory', TOOLS.fetch, 'skipped', 'turned off for this run');
+  else if (aapl?.member) T(lender, 'owner', 'AAPL member directory', TOOLS.fetch, 'found', `member: ${aapl.member} (no title; confirms a person only)`, aapl.url);
+  else if (!aaplListingUrls(lender).length) T(lender, 'owner', 'AAPL member directory', TOOLS.fetch, 'skipped', 'lender not found in the AAPL directory by discovery');
+  else T(lender, 'owner', 'AAPL member directory', TOOLS.fetch, 'none', 'listing has no member name (or points to another website)', aaplListingUrls(lender)[0]);
 
   // Where the lender is: discovery's hq, else the Google profile / AAPL / site address (for the register).
   const loc = lenderLocation(lender, { site, aapl });
@@ -176,48 +247,91 @@ export async function findDecisionMaker(lender, opts = {}) {
   const state = loc?.state || null;
 
   // 2. State register + SEC Form D (independent of each other).
-  const aliases = legalNames(site);
+  const aliases = [...new Set([...companyVariants(lender.company).slice(1), ...legalNames(site)])];
   const cities = [...new Set([loc?.city, ...(site?.all || []).filter((p) => p.kind !== 'team').flatMap((p) => citiesInText(p.text, state))].filter(Boolean))].slice(0, 3);
   const zips = [...new Set([loc?.zip, ...(site?.all || []).filter((p) => p.kind !== 'team').flatMap((p) => zipsInText(p.text, state))].filter(Boolean))].slice(0, 4);
   const [reg, sec] = await Promise.all([
-    skip.register ? null : findRegisterPeople(lender, { names: aliases, cities, zips, state, search, fetch: opts.fetch, fetchJson: opts.fetchJson, offline: opts.offline }).catch((e) => ({ people: [], notes: [`register: ${e.message}`] })),
-    skip.sec ? null : findSecPeople(lender, { names: aliases, fetch: opts.fetch, offline: opts.offline }).catch((e) => ({ people: [], notes: [`sec: ${e.message}`] })),
+    skip.register ? null : findRegisterPeople(lender, { names: aliases, cities, zips, state, search, fetch: opts.fetch, fetchJson: opts.fetchJson, offline: opts.offline, render: opts.registerRender }).catch((e) => ({ people: [], notes: [`register: ${e.message}`], steps: [{ layer: 'State business register', tool: 'fetch', result: 'failed', detail: e.message }] })),
+    skip.sec ? null : findSecPeople(lender, { names: aliases, fetch: opts.fetch, offline: opts.offline }).catch((e) => ({ people: [], filings: [], notes: [`sec: ${e.message}`], error: e.message })),
   ]);
   for (const p of reg?.people || []) addPersonEvidence(lender, { name: p.name, title: p.title, source: `state_register_${String(p.state).toLowerCase()}`, url: p.url });
   for (const p of sec?.people || []) addPersonEvidence(lender, { name: p.name, title: p.title, source: 'sec_form_d', url: p.url });
   reg?.notes?.forEach(note); sec?.notes?.forEach(note);
+  if (skip.register) T(lender, 'owner', 'State business register', TOOLS.fetch, 'skipped', 'turned off for this run');
+  for (const s of reg?.steps || []) T(lender, 'owner', s.layer, TOOLS[s.tool] || s.tool, s.result, s.detail, s.url);
+  const SEC = 'SEC Form D related persons';
+  if (skip.sec) T(lender, 'owner', SEC, TOOLS.sec, 'skipped', 'turned off for this run');
+  else if (sec?.people?.length) T(lender, 'owner', SEC, TOOLS.sec, 'found', short(sec.people.map((p) => `${p.name} (${p.title})`)), sec.people[0].url);
+  else if (sec?.error || (sec?.notes || []).some((n) => /unavailable|bad search/.test(n))) T(lender, 'owner', SEC, TOOLS.sec, 'failed', sec.error || sec.notes.find((n) => /unavailable|bad search/.test(n)));
+  else if ((sec?.notes || []).some((n) => /refused/.test(n))) T(lender, 'owner', SEC, TOOLS.sec, 'blocked', `Form D found (${sec.filings?.[0]?.issuer || 'issuer'}) but sec.gov refused the filing download without a declared User-Agent (set SEC_USER_AGENT)`);
+  else if (sec) T(lender, 'owner', SEC, TOOLS.sec, 'none', sec.filings?.length ? 'filing has no person related persons' : 'no Form D filed under the lender\'s name');
 
   // 3. NMLS people, if discovery (builder A) attached them: lender.nmls = { url, people|contacts: [{ name, title }] }.
-  for (const p of lender.nmls?.people || lender.nmls?.contacts || []) {
+  const nmlsPeople = lender.nmls?.people || lender.nmls?.contacts || [];
+  for (const p of nmlsPeople) {
     if (p?.name) addPersonEvidence(lender, { name: p.name, title: p.title || null, source: 'nmls', url: p.url || lender.nmls.url || null });
+  }
+  if (nmlsPeople.length) T(lender, 'owner', 'NMLS Consumer Access (from discovery)', TOOLS.fetch, 'found', short(nmlsPeople.map((p) => p.name).filter(Boolean)), lender.nmls.url || null);
+
+  // 3b. SEC full-text search for the leaders we have that no filing names yet: confirms them when a Form D
+  // of the lender's own entity lists them (works without the filing download).
+  recomputeDecisionMaker(lender);
+  const SECQ = 'SEC EDGAR full-text search (leader named in a Form D)';
+  if (!skip.sec) {
+    const toCheck = lender.people.filter((p) => personView(p, lender).best && !personView(p, lender).fams.has('sec')).map((p) => p.name).slice(0, 2);
+    if (!toCheck.length) T(lender, 'owner', SECQ, TOOLS.sec, 'skipped', lender.people.some((p) => personView(p, lender).best) ? 'leaders already named in a Form D' : 'no leader found yet to check');
+    else {
+      const c = await confirmSecPeople(lender, { people: toCheck, names: aliases, fetch: opts.fetch, offline: opts.offline }).catch((e) => ({ confirmations: [], notes: [`sec: ${e.message}`] }));
+      for (const x of c.confirmations) {
+        const p = lender.people.find((q) => sameFullName(q.name, x.name));
+        if (p && !p.sources.some((s) => s.source === 'sec_form_d' && s.url === x.url)) p.sources.push({ source: 'sec_form_d', url: x.url, detail: null, quote: `named in Form D of ${x.issuer} (${x.fileDate})` });
+      }
+      c.notes?.forEach(note);
+      if (c.confirmations.length) for (const x of c.confirmations) T(lender, 'owner', SECQ, TOOLS.sec, 'found', `${x.name} named in Form D of ${x.issuer} (${x.fileDate})`, x.url);
+      else if (c.notes?.length) T(lender, 'owner', SECQ, TOOLS.sec, 'failed', c.notes[0]);
+      else T(lender, 'owner', SECQ, TOOLS.sec, 'none', `no Form D of the lender names ${short(toCheck)}`);
+    }
   }
 
   // 4. LinkedIn search results, seeded with the leaders found so far.
   recomputeDecisionMaker(lender);
-  const known = lender.people.filter((p) => personView(p).best).map((p) => p.name).slice(0, 2);
+  const known = lender.people.filter((p) => personView(p, lender).best).map((p) => p.name).slice(0, 2);
   let li = null;
+  const LIS = 'LinkedIn profiles in web search results';
+  if (skip.linkedin) T(lender, 'owner', LIS, TOOLS.search, 'skipped', 'turned off for this run');
+  else if (!search) T(lender, 'owner', LIS, TOOLS.search, 'skipped', 'no web search available');
   if (!skip.linkedin && search) {
-    li = await searchLinkedIn(lender, { search, aliases, knownNames: known }).catch((e) => ({ people: [], company: null, notes: [`linkedin: ${e.message}`] }));
+    li = await searchLinkedIn(lender, { search, aliases, knownNames: known }).catch((e) => ({ people: [], company: null, notes: [`linkedin: ${e.message}`], error: e.message }));
     for (const m of li.people) addPersonEvidence(lender, { name: m.name, title: m.title, source: 'linkedin_search', url: m.url });
     li.notes?.forEach(note);
     if (li.company && !lender.linkedin.company) lender.linkedin.company = { url: li.company.url, confidence: 'likely', source: 'search' };
+    const throttled = (li.notes || []).find((n) => /returned nothing|linkedin:/.test(n));
+    if (li.people.length) T(lender, 'owner', LIS, TOOLS.search, 'found', short(li.people.map((p) => `${p.name}${p.title ? ` (${p.title})` : ''}: ${p.headline || ''}`.slice(0, 90)), 3), li.people[0].url);
+    else if (li.error) T(lender, 'owner', LIS, TOOLS.search, 'failed', li.error);
+    else T(lender, 'owner', LIS, TOOLS.search, throttled ? 'failed' : 'none', throttled || 'no profile whose headline names the company and a leadership role');
   }
   recomputeDecisionMaker(lender);
 
   // 4b. Third-party pages (press, podcasts, interviews, register mirrors) naming a known leader with the
   // company: a confirmation from another family, never a new person or title. Their LinkedIn results count
   // as a LinkedIn search result for the owner profile.
+  const MEN = 'Web search mentions (press, podcasts, directories, register mirrors)';
+  if (skip.mentions || skip.linkedin) T(lender, 'owner', MEN, TOOLS.search, 'skipped', 'turned off for this run');
+  else if (!search) T(lender, 'owner', MEN, TOOLS.search, 'skipped', 'no web search available');
   if (!skip.mentions && !skip.linkedin && search) {
     const targets = mentionTargets(lender);
+    if (!targets.length) T(lender, 'owner', MEN, TOOLS.search, 'skipped', lender.people.some((p) => personView(p, lender).best) ? 'leaders already confirmed by 4+ sources' : 'no leader found to check');
     if (targets.length) {
       const m = await findMentions(lender, { search, names: targets, aliases }).catch((e) => ({ mentions: [], linkedinResults: [], emails: [], notes: [`mentions: ${e.message}`] }));
       for (const x of m.mentions) {
         const p = lender.people.find((q) => sameFullName(q.name, x.name));
         if (p && !p.sources.some((s) => s.source === x.source && s.url === x.url)) p.sources.push({ source: x.source, url: x.url, detail: null, quote: x.quote });
       }
+      if (m.mentions.length) for (const x of m.mentions.slice(0, 4)) T(lender, 'owner', MEN, TOOLS.search, 'found', `${x.name}: "${x.quote}" (${x.host})`, x.url);
+      else T(lender, 'owner', MEN, TOOLS.search, (m.notes || []).length ? 'failed' : 'none', (m.notes || [])[0] || `no third-party page names ${short(targets)} with the company`);
       if (m.linkedinResults.length) {
         li = li || { people: [], company: null, notes: [] };
-        const known = lender.people.filter((p) => personView(p).best).map((p) => p.name);
+        const known = lender.people.filter((p) => personView(p, lender).best).map((p) => p.name);
         for (const r of judgeProfileResults(m.linkedinResults, { aliases: [...new Set([lender.company, ...aliases].filter(Boolean))], domain: lender.domain, knownNames: known })) {
           if (!r.known) continue; // only confirms people we already have
           // Near-identical to the LinkedIn query for the same name, so it is not a "second search" for a
@@ -230,20 +344,44 @@ export async function findDecisionMaker(lender, opts = {}) {
       }
       m.notes?.forEach(note);
       lender.mentions = { checkedAt: new Date().toISOString(), names: targets, hits: m.mentions.map(({ name, url, source, quote }) => ({ name, url, source, quote })), emails: m.emails };
-      recomputeDecisionMaker(lender);
     }
   }
 
-  // 5. Owner LinkedIn: linked from the lender's own site = confirmed; search match per ENGINE.md rules.
+  // 5. The decision: leadership title + 2 independent source families = confirmed.
+  const pick = chooseDecisionMaker(lender);
+  lender.decisionMaker = pick.dm;
+  const RULE = 'Decision rule (leadership title; 2 independent sources = confirmed)';
   const dm = lender.decisionMaker;
+  if (dm) {
+    const fams = [...new Set(dm.sources.map((s) => familyOf(s.source)))];
+    T(lender, 'owner', RULE, TOOLS.rules, dm.confirmed ? 'confirmed' : 'found', `${dm.name}, ${dm.title}: ${dm.confirmed ? `confirmed by ${fams.length} independent sources` : 'one source only'} (${[...new Set(dm.sources.map((s) => s.source))].join(', ')})`, dm.sources[0]?.url || null);
+    for (const l of pick.leaders.slice(1, 3)) if (!sameFullName(l.p.name, dm.name)) T(lender, 'owner', RULE, TOOLS.rules, 'rejected', `${l.p.name} (${l.best.title}): ranked below ${dm.name} (${l.fams.size} source famil${l.fams.size === 1 ? 'y' : 'ies'})`, l.p.sources[0]?.url || null);
+  } else {
+    T(lender, 'owner', RULE, TOOLS.rules, pick.leaders.length ? 'rejected' : 'none', `left blank: ${pick.why}`);
+  }
+
+  // 6. Owner LinkedIn: linked from the lender's own site = confirmed; search match per ENGINE.md rules.
+  const LIL = 'Lender site link to a LinkedIn profile'; const LIR = 'LinkedIn search result for the decision maker';
   if (dm) {
     const fromSite = web.people.find((p) => p.linkedin && sameFullName(p.name, dm.name));
     const fromSearch = li?.people.find((p) => sameFullName(p.name, dm.name));
-    if (fromSite) lender.linkedin.owner = { url: fromSite.linkedin, confidence: 'confirmed', source: 'website' };
-    else if (fromSearch) {
-      const confirmed = dm.confirmed && fromSearch.hits >= 2;
-      lender.linkedin.owner = { url: fromSearch.url, confidence: confirmed ? 'confirmed' : 'likely', source: 'search' };
+    if (fromSite) {
+      lender.linkedin.owner = { url: fromSite.linkedin, confidence: 'confirmed', source: 'website' };
+      T(lender, 'owner_linkedin', LIL, TOOLS.fetch, 'confirmed', `${dm.name}'s card on the lender's site links ${fromSite.linkedin}`, fromSite.linkedinUrl || fromSite.url);
+    } else {
+      T(lender, 'owner_linkedin', LIL, TOOLS.fetch, site?.home ? 'none' : 'skipped', site?.home ? `no LinkedIn link next to ${dm.name} on the site` : 'website not loaded');
+      if (fromSearch) {
+        const confirmed = dm.confirmed && fromSearch.hits >= 2;
+        lender.linkedin.owner = { url: fromSearch.url, confidence: confirmed ? 'confirmed' : 'likely', source: 'search' };
+        T(lender, 'owner_linkedin', LIR, TOOLS.search, confirmed ? 'confirmed' : 'found', `${fromSearch.url}: headline "${fromSearch.headline || ''}" ${confirmed ? '(2 searches agree, decision maker confirmed)' : '(likely: one search, or decision maker unconfirmed)'}`, fromSearch.url);
+      } else {
+        T(lender, 'owner_linkedin', LIR, TOOLS.search, !search || skip.linkedin ? 'skipped' : 'none', !search || skip.linkedin ? 'no web search this run' : `no result whose headline names ${dm.name} and the company`);
+      }
     }
+    const others = (li?.people || []).filter((p) => !sameFullName(p.name, dm.name)).slice(0, 2);
+    for (const o of others) T(lender, 'owner_linkedin', LIR, TOOLS.search, 'rejected', `${o.name}: not the decision maker`, o.url);
+  } else {
+    T(lender, 'owner_linkedin', LIR, TOOLS.rules, 'skipped', 'no decision maker, so no owner profile is picked');
   }
   lender.stages = lender.stages || {};
   lender.stages.people = new Date().toISOString();

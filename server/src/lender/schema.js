@@ -4,7 +4,7 @@ import { rootDomain } from '../extract.js';
 
 export const STAGES = ['discover', 'qualify', 'signals', 'score', 'people', 'contacts', 'grok'];
 export const LENDER_TYPES = ['direct_lender', 'broker', 'bank', 'credit_union', 'not_lender', 'unknown'];
-export const BLOCK_REASONS = ['big_lender', 'bank', 'credit_union', 'not_lender', 'duplicate'];
+export const BLOCK_REASONS = ['big_lender', 'bank', 'credit_union', 'broker', 'not_lender', 'duplicate'];
 export const EMAIL_STATUSES = ['verified', 'risky', 'catch_all', 'guess', 'invalid', 'unknown'];
 
 const isPlainObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);

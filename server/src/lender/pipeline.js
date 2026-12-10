@@ -171,6 +171,8 @@ export async function runLenderPipeline(opts = {}) {
           const found = [];
           const list = await fns.discoverLenders({
             states, counties, limit, includeBlocked: true, stats: dstats, shouldStop,
+            // Known lenders are skipped inside discovery, so `limit` counts new lenders only.
+            excludeIds: excludeIds?.size ? excludeIds : undefined,
             log: (m) => log(m), onLender: (l) => { onLender(l, 'discover'); }, ...(stageOpts.discover || {}),
           });
           if (list && typeof list[Symbol.asyncIterator] === 'function') { for await (const l of list) found.push(l); } else found.push(...(list || []));
@@ -199,11 +201,16 @@ export async function runLenderPipeline(opts = {}) {
           result = await perLender(stage, fn, { filter });
           const n = state.lenders.filter((l) => !l.blocked && !filter(l)).length;
           if (n) { result.stats.cappedSkipped = n; log(`${stage}: ${n} lenders already C (marketing/site/type), not searched`); }
-          const { trace: tr, clearTrace: ct, TOOLS: TL } = await import('./trace.js');
-          const fields = stage === 'people' ? ['owner', 'owner_linkedin'] : ['owner_email', 'owner_phone', 'business_email', 'business_phone', 'company_linkedin', 'socials'];
-          for (const l of state.lenders.filter((x) => !x.blocked && !filter(x))) {
-            ct(l, stage);
-            for (const field of fields) tr(l, { stage, field, layer: `${stage === 'people' ? 'Owner' : 'Contact'} search`, tool: TL.rules, result: 'skipped', detail: `not searched: lender already graded C (${(l.score?.caps || []).join('; ')})` });
+          if (stage === 'contacts') {
+            // Research trail: say why these leads got no contact search.
+            const { traceContactsSkipped } = await import('./contacts/index.js');
+            for (const l of state.lenders) if (!l.blocked && !filter(l)) traceContactsSkipped(l, `not searched: lender already graded C (${(l.score?.caps || []).join('; ')})`);
+          } else {
+            const { trace: tr, clearTrace: ct, TOOLS: TL } = await import('./trace.js');
+            for (const l of state.lenders.filter((x) => !x.blocked && !filter(x))) {
+              ct(l, stage);
+              for (const field of ['owner', 'owner_linkedin']) tr(l, { stage, field, layer: 'Owner search', tool: TL.rules, result: 'skipped', detail: `not searched: lender already graded C (${(l.score?.caps || []).join('; ')})` });
+            }
           }
         }
       } else if (stage === 'rescore') {

@@ -25,6 +25,14 @@ const NICK_GROUPS = [
 const NICK = new Map();
 NICK_GROUPS.forEach((g, i) => g.split(' ').forEach((n) => NICK.set(n, [...(NICK.get(n) || []), i])));
 
+/** The first name and its nickname-group forms ("Tony" -> ["Tony", "Anthony"]), the given form first. */
+export function firstNameForms(first) {
+  const x = normToken(first);
+  const out = [String(first || '').trim()];
+  for (const g of NICK.get(x) || []) for (const n of NICK_GROUPS[g].split(' ')) if (n !== x) out.push(n.charAt(0).toUpperCase() + n.slice(1));
+  return [...new Set(out.filter(Boolean))];
+}
+
 export function sameFirstName(a, b) {
   const x = normToken(a); const y = normToken(b);
   if (!x || !y) return false;
@@ -132,6 +140,8 @@ const REGISTER_ONLY = [
   [/\bauthorized member\b|^member$|\bsole member\b|^(sole |managing )?member of\b/i, 'Member', 78],
   [/^manager of\b/i, 'Manager', 76],
   [/^manager$|\bllc manager\b/i, 'Manager', 76],
+  // Texas franchise-tax reports list LLC owners as "Partner".
+  [/^partner$/i, 'Partner', 75],
   [/^executive officer$/i, 'Executive Officer', 74],
 ];
 const NOT_LEADER = /\b(vice|vp|svp|evp|avp|assistant|associate|deputy|former|ex-|retired|intern|executive assistant|loan officer|principal (loan|broker|engineer|consultant|designer|underwriter|account)|of sales|of marketing|of operations|regional|branch)\b/i;
@@ -179,9 +189,32 @@ export function tidyTitle(raw) {
   }
   // "Founder of Central Lending. Mortgage Pool and ..." -> "Founder of Central Lending"
   t = t.split(/\.\s+(?=[A-Z])/)[0];
+  // "Founder (Residential Mortgage Loan Originator, NMLS ID#" -> "Founder"; "Our founder" -> "Founder".
+  if (leadershipTitle(t.replace(/\s*\(.*$/, ''))) t = t.replace(/\s*\(.*$/, '');
+  t = t.replace(/^(our|the)\s+(?=\S)/i, '').replace(/^[a-z]/, (c) => c.toUpperCase());
   t = t.replace(/[\s,;:&/|•·–—-]+$/g, '').replace(/^[\s,;:&/|•·–—-]+/g, '').trim();
   if (t.length > 3 && t === t.toUpperCase()) {
     t = t.toLowerCase().replace(/\b([a-z])/g, (c) => c.toUpperCase()).replace(/\b(Ceo|Cfo|Coo|Cto|Llc|Vp)\b/g, (w) => w.toUpperCase()).replace(/\bCo-Ceo\b/gi, 'Co-CEO');
   }
   return t.slice(0, 80);
+}
+
+/**
+ * Name forms of a company for register/filing/search lookups, best first:
+ * "Matchpoint Lending (MPL Group LLC)" -> ["Matchpoint Lending", "MPL Group LLC"],
+ * "Acme Capital dba Acme Lending" -> ["Acme Capital", "Acme Lending"].
+ */
+export function companyVariants(name) {
+  const raw = String(name || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return [];
+  const out = [];
+  const add = (s) => {
+    const v = String(s || '').replace(/^[\s,;:|–—-]+|[\s,;:|–—-]+$/g, '').trim();
+    if (v.length >= 3 && /[a-z]/i.test(v) && !out.some((o) => o.toLowerCase() === v.toLowerCase())) out.push(v);
+  };
+  const inParens = [...raw.matchAll(/\(([^()]{3,60})\)/g)].map((m) => m[1].replace(/^(formerly|fka|f\/k\/a|aka|a\/k\/a|dba|d\/b\/a)\s+/i, ''));
+  const base = raw.replace(/\s*\([^()]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  for (const part of base.split(/\s+(?:dba|d\/b\/a|d\.b\.a\.|aka|a\/k\/a)\s+|\s+[|]\s+/i)) add(part);
+  for (const p of inParens) add(p);
+  return out;
 }

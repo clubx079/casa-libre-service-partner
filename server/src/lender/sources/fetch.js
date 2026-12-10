@@ -78,8 +78,9 @@ export function createFetcher({ namespace = 'lender-src', minIntervalMs = 1500, 
     try {
       const v = JSON.parse(fs.readFileSync(fileFor(url), 'utf8'));
       const age = Date.now() - (v.savedAt || 0);
-      // Failures are cached for a short time only.
-      const limit = v.status && v.status >= 400 ? Math.min(maxAgeDays, 3) : maxAgeDays;
+      // Failures are cached for a short time only: "not found" for 3 days, server/network errors for 1 hour.
+      const transient = v.status === 429 || v.status >= 500;
+      const limit = v.status && v.status >= 400 ? Math.min(maxAgeDays, transient ? 1 / 24 : 3) : maxAgeDays;
       if (age > limit * DAY) return null;
       return v;
     } catch { return null; }
@@ -130,7 +131,8 @@ export function createFetcher({ namespace = 'lender-src', minIntervalMs = 1500, 
     }
   }
 
-  async function get(url, { ttlDays: ttl = ttlDays } = {}) {
+  // trim(html) -> html: keep only the useful part of very large pages in the cache.
+  async function get(url, { ttlDays: ttl = ttlDays, trim = null } = {}) {
     let u;
     try { u = new URL(url); } catch { return null; }
     const cached = readCache(url, ttl);
@@ -145,6 +147,7 @@ export function createFetcher({ namespace = 'lender-src', minIntervalMs = 1500, 
       hostNext.set(u.host, Date.now() + 30000);
       res = await onHost(u.host, () => rawGet(url));
     }
+    if (trim && res.html) { try { res = { ...res, html: trim(res.html) }; } catch { /* keep the page as is */ } }
     writeCache(url, res);
     if (res.status >= 400) { stats.failed++; return null; }
     return { url: res.url, html: res.html, status: res.status, fromCache: false };

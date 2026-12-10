@@ -87,13 +87,14 @@ export function pickWebsite(results, company) {
  * Resolve a website for a company. Cached by company+state (also negative results).
  * Returns { website, domain, method, url, query } or null.
  */
-export async function resolveWebsite({ company, state, city }, { search = freeSearch, log } = {}) {
+export async function resolveWebsite({ company, state, city }, { search = freeSearch, log, info = {} } = {}) {
+  // info (optional, filled for the research trail): { cached, unavailable, queries }
   if (!company) return null;
   const key = `${normCompany(company)}|${state || ''}`;
   const cached = jsonCacheGet('lender-website', key, 60);
   // Re-check cached hits against the current matching rules (they were tightened over time).
-  if (cached === null) return null;
-  if (cached && pickWebsite([{ url: cached.url, title: cached.title }], company)) return cached;
+  if (cached === null) { info.cached = true; return null; }
+  if (cached && pickWebsite([{ url: cached.url, title: cached.title }], company)) { info.cached = true; return cached; }
   const queries = [`"${company.replace(/"/g, '')}" lender`, `${company} private money lender ${city || ''} ${state || ''}`.replace(/\s+/g, ' ').trim()];
   let found = null;
   let anyAnswer = false;
@@ -106,5 +107,7 @@ export async function resolveWebsite({ company, state, city }, { search = freeSe
   }
   if (found || anyAnswer) jsonCacheSet('lender-website', key, found); // don't cache "search was down"
   if (!anyAnswer) log?.(`resolveWebsite: search unavailable for ${company}`);
+  info.unavailable = !anyAnswer;
+  info.queries = queries.length;
   return found;
 }

@@ -1,0 +1,37 @@
+[
+ {
+  "taxpayer_number": "19201901923",
+  "taxpayer_name": "JET LENDING, LLC",
+  "taxpayer_address": "1419 FM 1960 RD",
+  "taxpayer_city": "HOUSTON",
+  "taxpayer_state": "TX",
+  "taxpayer_zip": "77073",
+  "taxpayer_county_code": "101",
+  "taxpayer_organizational_type": "CL",
+  "record_type_code": "U",
+  "responsibility_beginning_date": "2004-01-01T00:00:00.000",
+  "secretary_of_state_sos_or_coa_file_number": "0800286895",
+  "sos_charter_date": "2004-01-01T00:00:00.000",
+  "sos_status_date": "2004-01-01T00:00:00.000",
+  "sos_status_code": "A",
+  "right_to_transact_business_code": "A",
+  "_621111": "522310"
+ },
+ {
+  "taxpayer_number": "32097309598",
+  "taxpayer_name": "JET LENDING GROUP, INC.",
+  "taxpayer_address": "450 W BROAD ST STE 303",
+  "taxpayer_city": "FALLS CHURCH",
+  "taxpayer_state": "VA",
+  "taxpayer_zip": "22046",
+  "taxpayer_county_code": "0",
+  "taxpayer_organizational_type": "CF",
+  "record_type_code": "V",
+  "responsibility_beginning_date": "2024-11-12T00:00:00.000",
+  "secretary_of_state_sos_or_coa_file_number": "0805758838",
+  "sos_charter_date": "2024-10-24T00:00:00.000",
+  "sos_status_date": "2024-10-24T00:00:00.000",
+  "sos_status_code": "A",
+  "right_to_transact_business_code": "A"
+ }
+]

@@ -11,8 +11,8 @@
 import { companyMatch, domainLabelOf, shortCompany } from '../../enrich/linkedin.js';
 import { nameParts, normToken, sameFirstName } from './names.js';
 
-const VENDOR = /(^|\.)(zoominfo|rocketreach|apollo|signalhire|contactout|lusha|leadiq|cognism|seamless|hunter|voilanorbert|snov|uplead|kaspr|clearbit|adapt|emailformat|email-format|prospeo|findthatlead|lead411|salesintel|datanyze|getemail|aeroleads|dnb|buzzfile|pitchbook|owler|zoominfo|spokeo|whitepages|beenverified|truepeoplesearch|fastpeoplesearch|radaris|peoplefinders|nuwber|intelius|mylife|thatsthem|clustrmaps|idcrawl|contactsout|leadgenius|wiza|swordfish|skrapp|anymailfinder|emailhippo|tomba|rocketreach|crustdata|theorg|craft|cbinsights|globaldatabase|kompass|bloomberg|elementix|zabasearch|peoplesearchnow|usphonebook|smartbackgroundchecks|cyberbackgroundchecks|advancedbackgroundchecks|peekyou|instantcheckmate|truthfinder|ussearch|publicrecordsnow|familytreenow|searchpeoplefree|411|addresses|neighbor.report|officialusa|locatefamily|veripages|backgroundcheck|peoplelooker|privateeye|checkpeople)\.[a-z.]+$/i;
-const SOCIAL = /(^|\.)(facebook|instagram|twitter|x|tiktok|youtube|pinterest|reddit|threads|linktr)\.(com|ee)$/i;
+export const VENDOR = /(^|\.)(zoominfo|rocketreach|apollo|signalhire|contactout|lusha|leadiq|cognism|seamless|hunter|voilanorbert|snov|uplead|kaspr|clearbit|adapt|emailformat|email-format|prospeo|findthatlead|lead411|salesintel|datanyze|getemail|aeroleads|dnb|buzzfile|pitchbook|owler|zoominfo|spokeo|whitepages|beenverified|truepeoplesearch|fastpeoplesearch|radaris|peoplefinders|nuwber|intelius|mylife|thatsthem|clustrmaps|idcrawl|contactsout|leadgenius|wiza|swordfish|skrapp|anymailfinder|emailhippo|tomba|rocketreach|crustdata|theorg|craft|cbinsights|globaldatabase|kompass|bloomberg|elementix|zabasearch|peoplesearchnow|usphonebook|smartbackgroundchecks|cyberbackgroundchecks|advancedbackgroundchecks|peekyou|instantcheckmate|truthfinder|ussearch|publicrecordsnow|familytreenow|searchpeoplefree|411|addresses|neighbor.report|officialusa|locatefamily|veripages|backgroundcheck|peoplelooker|privateeye|checkpeople)\.[a-z.]+$/i;
+export const SOCIAL = /(^|\.)(facebook|instagram|twitter|x|tiktok|youtube|pinterest|reddit|threads|linktr)\.(com|ee)$/i;
 // Same origin as a family we already read directly (counting them again would fake independence).
 const ALREADY_READ = /(^|\.)(aaplonline\.com|sec\.gov|bizprofile\.net|sunbiz\.org|nmlsconsumeraccess\.org)$/i;
 const REGISTER_MIRROR = /(^|\.)(bizapedia\.com|opencorporates\.com|corporationwiki\.com|opengovus\.com|bisprofiles\.com|companiesbio\.com|floridaopencorporates\.com|txcompanies\.com|texascompanies\.org|allbiz\.com)$/i;
@@ -73,16 +73,21 @@ export function judgeMentionResults(results, { names, aliases, domain }) {
     if (!/^https?:\/\//i.test(r?.url || '')) continue; // click-tracking links carry no source URL
     const host = hostOf(r.url);
     if (!host) continue;
-    if (/(^|\.)linkedin\.com$/.test(host)) { out.linkedinResults.push(r); continue; }
     const segments = [firstTitle(r.title), String(r.snippet || '')];
-    if (own && (host === own || host.endsWith('.' + own))) continue; // the lender's own site is the website family
-    if (VENDOR.test(host) || SOCIAL.test(host) || ALREADY_READ.test(host)) continue;
-    for (const seg of segments) {
-      for (const e of seg.match(EMAIL_RE) || []) {
-        const v = e.toLowerCase().replace(/[.,;]+$/, '');
-        if (own && v.endsWith('@' + own) && !v.includes('*') && !out.emails.some((x) => x.value === v)) out.emails.push({ value: v, url: r.url });
+    const isOwn = own && (host === own || host.endsWith('.' + own));
+    // Lender-domain addresses printed in the snippet. A LinkedIn / Facebook post counts (public, and never
+    // fetched); people-data vendors and email-format sites do not (their addresses are guesses).
+    if (!isOwn && !VENDOR.test(host)) {
+      for (const seg of [r.title, r.snippet]) {
+        for (const e of String(seg || '').match(EMAIL_RE) || []) {
+          const v = e.toLowerCase().replace(/[.,;]+$/, '');
+          if (own && v.endsWith('@' + own) && !v.includes('*') && !out.emails.some((x) => x.value === v)) out.emails.push({ value: v, url: r.url });
+        }
       }
     }
+    if (/(^|\.)linkedin\.com$/.test(host)) { out.linkedinResults.push(r); continue; }
+    if (isOwn) continue; // the lender's own site is the website family
+    if (VENDOR.test(host) || SOCIAL.test(host) || ALREADY_READ.test(host)) continue;
     for (const name of names) {
       const quote = segments.map((s) => mentionQuote(s, name, ctx)).find(Boolean);
       if (!quote) continue;

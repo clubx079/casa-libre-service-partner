@@ -93,9 +93,10 @@ describe('state registers', () => {
     expect(r.people.some((p) => /Fernandez/.test(p.name))).toBe(false);
   });
   it('notes states with no free officer source', async () => {
-    const r = await findRegisterPeople({ company: 'Lone Star Lending', hq: { city: 'Houston', state: 'TX' } }, { fetch: fakeFetch({}) });
+    const r = await findRegisterPeople({ company: 'Peach Lending', hq: { city: 'Atlanta', state: 'GA' } }, { fetch: fakeFetch({}) });
     expect(r.people).toEqual([]);
-    expect(r.notes[0]).toMatch(/TX not searched \(SOSDirect is paid\)/);
+    expect(r.notes[0]).toMatch(/GA not searched \(.*Cloudflare/);
+    expect(r.steps).toEqual([expect.objectContaining({ result: 'skipped' })]);
   });
   it('maps NY open data (CEO) and CO open data (no officers)', () => {
     const ny = json('ny-opendata-lending.json').map(nyRowToEntry);

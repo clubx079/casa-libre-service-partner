@@ -5,7 +5,7 @@
 // Set SEC_USER_AGENT (e.g. "CompanyName ops@company.com", the owner's choice) to enable the XML step.
 import * as cheerio from 'cheerio';
 import { cachedFetch } from './cache.js';
-import { cleanPersonName, isPersonName, leadershipTitle } from './names.js';
+import { cleanPersonName, isPersonName, leadershipTitle, companyVariants, nameParts, firstNameForms } from './names.js';
 import { normEntity } from './registers/index.js';
 
 export const SEC_DEFAULT_UA = 'AirosoftsLeadgen/1.0 research';
@@ -72,7 +72,7 @@ const indexUrl = (cik, adsh) => `https://www.sec.gov/Archives/edgar/data/${cik}/
  */
 export async function findSecPeople(lender, opts = {}) {
   const fetcher = opts.fetch || cachedFetch;
-  const names = [...new Set([lender.company, ...(opts.names || [])].filter(Boolean))];
+  const names = [...new Set([...companyVariants(lender.company), ...(opts.names || [])].filter(Boolean))];
   const res = { filings: [], people: [], phones: [], notes: [] };
   if (!names.length) return res;
   const q = encodeURIComponent(`"${names[0].replace(/"/g, '')}"`);
@@ -100,6 +100,36 @@ export async function findSecPeople(lender, opts = {}) {
       res.people.push({ name: p.name, title: p.title, leader: Boolean(leadershipTitle(p.title, { register: true })), url, issuer: d.issuer });
     }
     if (d.phone) res.phones.push({ value: d.phone, url });
+  }
+  return res;
+}
+
+/**
+ * Confirm known leaders through EDGAR full-text search: a Form D of the lender's own entity (issuer name =
+ * the lender) that names the person (related person / signer). The search host answers the generic client;
+ * the filing XML itself is not needed. Confirms people only: no new people, no titles.
+ * opts: { people: [full name], names: [company names], fetch, offline, maxPeople }
+ * Returns { confirmations: [{ name, url, issuer, fileDate }], checked: [name], notes }
+ */
+export async function confirmSecPeople(lender, opts = {}) {
+  const fetcher = opts.fetch || cachedFetch;
+  const names = [...new Set([...companyVariants(lender.company), ...(opts.names || [])].filter(Boolean))];
+  const res = { confirmations: [], checked: [], notes: [] };
+  if (!names.length) return res;
+  const state = String(lender.hq?.state || '').toUpperCase() || null;
+  for (const person of (opts.people || []).slice(0, opts.maxPeople ?? 2)) {
+    const { first, last } = nameParts(person);
+    if (!first || !last || first.length < 2) continue;
+    res.checked.push(person);
+    for (const f of firstNameForms(first).slice(0, 2)) {
+      const url = `https://efts.sec.gov/LATEST/search-index?q=${encodeURIComponent(`"${f} ${last}"`)}&forms=D`;
+      const r = await fetcher(url, { ns: 'sec-efts', userAgent: secUA(), minIntervalMs: 300, maxAgeDays: 30, accept: 'application/json', offline: opts.offline });
+      if (r.status !== 200) { res.notes.push(`sec: person search unavailable (${r.error || r.status})`); return res; }
+      let data;
+      try { data = JSON.parse(r.body); } catch { continue; }
+      const f1 = matchFilings(data.hits?.hits, { names, state })[0];
+      if (f1) { res.confirmations.push({ name: person, url: indexUrl(f1.cik, f1.adsh), issuer: f1.issuer, fileDate: f1.fileDate }); break; }
+    }
   }
   return res;
 }

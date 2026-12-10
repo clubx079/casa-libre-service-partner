@@ -4,9 +4,9 @@
 import { cachedJson } from '../cache.js';
 import { cleanPersonName, isPersonName } from '../names.js';
 
-const soqlString = (s) => String(s).replace(/'/g, "''").toUpperCase();
+export const soqlString = (s) => String(s).replace(/'/g, "''").toUpperCase();
 
-function likeTerm(name) {
+export function likeTerm(name) {
   // Core words of the name, without legal suffix, for a LIKE '%...%' search.
   return String(name || '').toUpperCase().replace(/&/g, ' AND ').replace(/[.'’]/g, '').replace(/,/g, ' ')
     .replace(/\b(LLC|L L C|INC|INCORPORATED|CORP|CORPORATION|CO|COMPANY|LTD|LP|LLP|PLLC)\b/g, ' ').replace(/[^A-Z0-9 ]+/g, ' ')

@@ -67,3 +67,46 @@ export async function* discoverAapl({ states, fetcher, log, maxPages = 10 }) {
     log?.(`aapl: ${st.abbr} → ${count} lender members`);
   }
 }
+
+/**
+ * Parse one AAPL member listing (aaplonline.com/directory/<slug>/): the member's own website, phone,
+ * address, member name and service area. -> { name, website, phone, hq, member, serviceArea, description }
+ */
+export function parseAaplListing(html) {
+  const $ = cheerio.load(html);
+  const box = $('.acadp-listing').first();
+  if (!box.length) return null;
+  const field = (label) => {
+    let v = null;
+    box.find('li.list-group-item').each((_, li) => {
+      if (clean($(li).find('.text-primary').first().text()).toLowerCase() === label) v = clean($(li).find('.text-muted').first().text());
+    });
+    return v;
+  };
+  let website = box.find('.acadp-website a[href]').first().attr('href') || null;
+  if (website && !/^https?:\/\//i.test(website)) website = `http://${website.replace(/^\/+/, '')}`;
+  try { if (website) new URL(website); } catch { website = null; }
+  const street = clean(box.find('.acadp-street-address').text()) || null;
+  const city = clean(box.find('.acadp-city-address').text()) || null;
+  const state = clean(box.find('.acadp-state-address').text()).toUpperCase() || null;
+  const zip = clean(box.find('.acadp-state-zipcode').text()) || null;
+  const area = field('service area');
+  return {
+    name: clean(box.find('h1').first().text()) || null,
+    website,
+    phone: clean(box.find('.acadp-phone-number').first().text()) || null,
+    hq: { city, state: /^[A-Z]{2}$/.test(state || '') ? state : null, address: [street, city, [state, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ') || null },
+    member: field('member name'),
+    serviceArea: area ? area.split(/\s+/).filter((x) => /^(?:[A-Z]{2}|D\.C\.|Nationwide|Canada|International)$/.test(x)) : [],
+    description: clean(box.find('.col-md-8 > p').not(':has(img)').text()) || null,
+  };
+}
+
+/** Keep only the listing block of an AAPL listing page (pages are ~2 MB of theme markup). */
+export function trimAaplListing(html) {
+  const $ = cheerio.load(html);
+  const box = $('.acadp-listing').first();
+  return box.length ? `<html><body>${$.html(box).replace(/<form[\s\S]*?<\/form>/g, '')}</body></html>` : html;
+}
+
+export const isAaplListingUrl = (u) => /^https:\/\/aaplonline\.com\/directory\/[a-z0-9-]+\/?$/i.test(String(u || ''));

@@ -5,6 +5,7 @@ import * as cheerio from 'cheerio';
 import { extractPeople, pageText } from '../../extract.js';
 import { loadLenderSite } from './site.js';
 import { checkTeamText } from './llm.js';
+import { findStatements } from './statements.js';
 import { cleanPersonName, isPersonName, leadershipTitle, sameFullName, normToken, nameParts } from './names.js';
 
 const NOISE_SEL = [
@@ -12,7 +13,9 @@ const NOISE_SEL = [
   '[class*="testimonial" i]', '[id*="testimonial" i]', '[class*="review" i]', '[id*="review" i]',
   '[class*="quote" i]', '[class*="blog" i]', '[class*="author" i]', '[class*="comment" i]',
   '[class*="rating" i]', '[class*="news" i]', '[class*="recent-posts" i]', '[class*="client" i]', '[class*="success-stor" i]',
-  '[class*="case-stud" i]', '[class*="deal" i]', '[class*="funded" i]', '[class*="cookie" i]', '[class*="popup" i]',
+  '[class*="case-stud" i]', '[class*="deal" i]', '[class*="funded" i]', '[class*="cookie" i]',
+  // Pop-up boxes (cookie banners, modals); not the links that open a team member's pop-up bio.
+  '[class*="popup" i]:not(a)',
 ].join(',');
 
 /** Strip testimonial/review/blog blocks so only the page's own content remains. Exported for tests. */
@@ -145,14 +148,15 @@ function addPerson(list, person) {
  */
 export async function findWebsitePeople(lender, opts = {}) {
   const site = opts.site || await loadLenderSite(lender, opts);
-  const res = { people: [], site, llmChecked: 0, notes: [] };
+  // pages: per team page what was read and what the Claude check did (for the research trail).
+  const res = { people: [], site, llmChecked: 0, notes: [], pages: [], jsonLd: [] };
   if (!site.home) { res.notes.push(`website: ${site.error || 'not loaded'}`); return res; }
   const company = lender.company || lender.domain || '';
 
   // Structured data on the home page (founder/employee with jobTitle) is the site's own claim.
   for (const p of extractPeople(cheerio.load(site.home.html), '').filter((x) => x.source === 'json-ld')) {
     const name = cleanPersonName(p.name);
-    if (isPersonName(name) && leadershipTitle(p.title)) addPerson(res.people, { name, title: p.title, url: site.home.url, method: 'json-ld' });
+    if (isPersonName(name) && leadershipTitle(p.title)) { addPerson(res.people, { name, title: p.title, url: site.home.url, method: 'json-ld' }); res.jsonLd.push(`${name} (${p.title})`); }
   }
 
   for (const page of site.team) {
@@ -161,10 +165,15 @@ export async function findWebsitePeople(lender, opts = {}) {
     const leadersSolid = solid.filter((p) => leadershipTitle(p.title));
     const unsure = found.filter((p) => p.source !== 'team-card' && p.source !== 'json-ld');
     let accepted = found;
+    const info = { url: page.url, llm: 'not needed', dropped: [], llmOnly: [] };
+    res.pages.push(info);
     if (!leadersSolid.length || unsure.some((p) => leadershipTitle(p.title))) {
       const checked = await checkTeamText(company, text, opts);
+      info.llm = checked ? 'checked' : 'unavailable';
       if (checked) {
         res.llmChecked += 1;
+        info.dropped = found.filter((p) => p.source !== 'json-ld' && !checked.some((c) => sameFullName(c.name, p.name))).map((p) => p.name);
+        info.llmOnly = checked.filter((c) => !found.some((p) => sameFullName(p.name, c.name))).map((c) => `${c.name} (${c.title})`);
         // Heuristic hits survive only if the checker lists them too; checker-only people are grounded quotes.
         accepted = [
           ...found.filter((p) => p.source === 'json-ld' || checked.some((c) => sameFullName(c.name, p.name))),
@@ -177,6 +186,8 @@ export async function findWebsitePeople(lender, opts = {}) {
       }
     }
     const added = [];
+    info.people = accepted.filter((p) => p.title).map((p) => `${p.name} (${String(p.title).slice(0, 60)})`);
+    info.leaders = accepted.filter((p) => leadershipTitle(p.title)).length;
     for (const p of accepted) {
       if (!p.title) continue;
       added.push(addPerson(res.people, { name: p.name, title: String(p.title).slice(0, 80), url: page.url, method: p.source === 'llm' ? 'team-page+llm' : `team-page:${p.source}` }));
@@ -184,6 +195,16 @@ export async function findWebsitePeople(lender, opts = {}) {
     for (const li of teamLinkedIns($, res.people)) {
       const p = res.people.find((x) => x.name === li.name);
       if (p && !p.linkedin) { p.linkedin = li.url; p.linkedinUrl = page.url; }
+    }
+  }
+  // Explicit statements anywhere on the loaded own pages ("By Jason Milliken, CEO of HML Solutions").
+  const aliases = [...new Set([company, ...(opts.aliases || [])].filter(Boolean))];
+  res.statements = [];
+  for (const page of site.all || [site.home]) {
+    const text = pageText(pruneTeamPage(page.html).html());
+    for (const st of findStatements(text, { aliases, domain: lender.domain, own: true })) {
+      res.statements.push({ ...st, url: page.url });
+      addPerson(res.people, { name: st.name, title: st.title, url: page.url, method: 'statement', quote: st.quote });
     }
   }
   for (const p of res.people) p.leader = Boolean(leadershipTitle(p.title));

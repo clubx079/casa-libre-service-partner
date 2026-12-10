@@ -7,6 +7,15 @@ import { nameParts, normToken, sameFirstName, sameFullName } from '../people/nam
 const FREEMAIL = /^(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|gmx|zoho|yandex|mail|comcast|att|sbcglobal|bellsouth|verizon|cox|earthlink)\.[a-z.]+$/i;
 export const isFreemail = (email) => FREEMAIL.test(String(email).split('@')[1] || '');
 
+// Form placeholders and template text ("jane.doe@", "yourname@", "jsmith@gmail.com"): never a real address.
+const PLACEHOLDER_LOCAL = /^(john[._-]?doe|jane[._-]?doe|your[._-]?name|your[._-]?email|youremailaddress|first[._-]?last|firstname[._-]?lastname|firstname|lastname|name|email|e-?mail|username|user|example|someone|test|sample|x{3,}|abc)$/i;
+const PLACEHOLDER_FREEMAIL = /^(j[._-]?smith|john[._-]?smith|jane[._-]?smith|jdoe)$/i;
+export function isPlaceholderEmail(email) {
+  const [local = '', dom = ''] = String(email || '').toLowerCase().split('@');
+  if (PLACEHOLDER_LOCAL.test(local) || /(^|\.)(example|domain|yourdomain|yourcompany|yoursite|company)\.(com|org|net)$/.test(dom)) return true;
+  return isFreemail(email) && PLACEHOLDER_FREEMAIL.test(local);
+}
+
 const onDomain = (email, domain) => {
   const d = String(email).split('@')[1] || '';
   return Boolean(domain) && (d === domain || d.endsWith('.' + domain));
@@ -61,6 +70,9 @@ export function emailBelongsTo(email, person, people = []) {
   if (p && p !== 'first' && p !== 'last') return true;
   if (p === 'first' || (!p && sameFirstName(local, first) && local.length >= 3)) return !others.some((o) => sameFirstName(nameParts(o.name).first, first));
   if (p === 'last') return l.length >= 4 && !others.some((o) => normToken(nameParts(o.name).last) === l);
+  // Shortened first name ("geoff@" for Geoffrey, "maxi@" for Maximiliano): 4+ letters, published only (never
+  // guessed), and nobody else on the team has a first name starting the same way.
+  if (/^[a-z]{4,}$/.test(local) && local !== f && f.startsWith(local)) return !others.some((o) => normToken(nameParts(o.name).first).startsWith(local));
   // Nickname + last: "bob.smith" for Robert Smith.
   const m = String(email).split('@')[0].toLowerCase().match(/^([a-z]+)[._-]?([a-z]+)$/);
   if (m && sameFirstName(m[1], first) && m[2] === l) return true;
@@ -91,7 +103,7 @@ export function collectSiteEmails(pages, domain) {
       const e = raw.replace(ARTIFACT, '');
       if (!/^[^@\s]+@/.test(e)) continue;
       if (!onDomain(e, domain) && !isFreemail(e)) continue;
-      if (/^(noreply|no-reply|donotreply|wordpress|admin@wordpress|postmaster|abuse)/.test(e)) continue;
+      if (/^(noreply|no-reply|donotreply|wordpress|admin@wordpress|postmaster|abuse)/.test(e) || isPlaceholderEmail(e)) continue;
       if (!out.some((x) => x.value === e)) out.push({ value: e, url: page.url, kind: page.kind });
     }
   }

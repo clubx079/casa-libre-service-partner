@@ -8,14 +8,24 @@ import { resolveStates } from './states.js';
 import { discoverSfra } from './sfranalytics.js';
 import { discoverPll } from './privatelenderlink.js';
 import { discoverFlipperforce } from './flipperforce.js';
-import { discoverAapl } from './aapl.js';
+import { discoverAapl, parseAaplListing, trimAaplListing, isAaplListingUrl } from './aapl.js';
 import { discoverBiggerpockets } from './biggerpockets.js';
 import { discoverMaps } from './maps.js';
 import { resolveWebsite } from './resolveWebsite.js';
+import { createSfraMatcher } from './sfraMatch.js';
+import { trace, TOOLS } from '../trace.js';
 
 export const DEFAULT_SOURCES = ['sfranalytics', 'privatelenderlink', 'flipperforce', 'aapl', 'biggerpockets'];
 // Order = trust for names/websites when sources disagree.
 const SOURCE_RANK = { privatelenderlink: 1, flipperforce: 2, aapl: 3, sfranalytics: 4, biggerpockets: 5, google_maps: 6 };
+
+// Human names of the discovery layers for the research trail (lender.trace).
+const SOURCE_LABEL = {
+  sfranalytics: 'sfranalytics recorded loans', privatelenderlink: 'privatelenderlink', flipperforce: 'FlipperForce lender directory',
+  aapl: 'AAPL member list', biggerpockets: 'BiggerPockets lender finder', google_maps: 'Google Maps',
+};
+const labelOf = (e) => SOURCE_LABEL[e.discoveredFrom?.source] || e.discoveredFrom?.source || 'directory';
+const toolOf = (e) => (e.discoveredFrom?.source === 'google_maps' ? TOOLS.browser : TOOLS.fetch);
 
 const GENERIC_TAIL = /^(capital|lending|lender|loans?|financial|finance|funding|mortgage|investments?|partners|services|group|company|holdings|fund|private lending|real estate)( |$)/;
 
@@ -83,6 +93,61 @@ export function groupEntries(entries) {
 const srcOf = (e) => e.discoveredFrom?.source || 'unknown';
 const byRank = (a, b) => (SOURCE_RANK[srcOf(a)] || 9) - (SOURCE_RANK[srcOf(b)] || 9);
 
+/** Headline activity from every region/scope seen: the largest 12-month count in a state/metro, else the largest count. */
+export function activityFrom(byRegion) {
+  if (!byRegion?.length) return null;
+  const twelve = byRegion.filter((r) => /12 months/.test(r.period) && !/national/i.test(r.scope || ''));
+  const head = (twelve.length ? twelve : byRegion).slice().sort((a, b) => b.loans - a.loans)[0];
+  return { loans: head.loans, period: head.period, source: head.source, url: head.url, scope: head.scope, byRegion };
+}
+
+/** Research trail of the directory layers that produced a lender: website, HQ and activity per layer. */
+function traceSources(lender, group) {
+  // One layer per source and page kind: state/metro lists ("AAPL member list (TX/FL)") or profile pages.
+  const layers = new Map();
+  for (const e of group) {
+    const k = `${labelOf(e)}|${e.regionState ? 'list' : 'profile'}`;
+    if (!layers.has(k)) layers.set(k, []);
+    layers.get(k).push(e);
+  }
+  for (const [k, es] of layers) {
+    const states = [...new Set(es.map((e) => e.regionState).filter(Boolean))];
+    const layer = k.endsWith('|list') ? `${labelOf(es[0])} (${states.join('/')})` : `${labelOf(es[0])} profile page`;
+    const tool = toolOf(es[0]);
+    const url = es[0].sourceProfileUrl || es[0].discoveredFrom?.url || null;
+    const site = es.find((e) => ownDomain(e.website));
+    const other = es.find((e) => e.website && !ownDomain(e.website));
+    if (site) trace(lender, { stage: 'discover', field: 'website', layer, tool, result: 'found', detail: site.website, url: site.sourceProfileUrl || url });
+    else if (other) trace(lender, { stage: 'discover', field: 'website', layer, tool, result: 'rejected', detail: `listed link ${other.website} is not the lender's own site`, url });
+    else trace(lender, { stage: 'discover', field: 'website', layer, tool, result: 'none', detail: 'listing shows no website', url });
+    const hq = es.find((e) => e.hq?.city || e.hq?.state || e.hq?.address);
+    if (hq) trace(lender, { stage: 'discover', field: 'hq', layer, tool, result: 'found', detail: hq.hq.address || [hq.hq.city, hq.hq.state].filter(Boolean).join(', '), url: hq.sourceProfileUrl || url });
+    else trace(lender, { stage: 'discover', field: 'hq', layer, tool, result: 'none', detail: 'listing shows no HQ', url });
+    const act = es.filter((e) => e.activity?.loans != null).sort((a, b) => b.activity.loans - a.activity.loans)[0];
+    if (act) trace(lender, { stage: 'discover', field: 'activity', layer, tool, result: 'found', detail: `${act.activity.loans} loans, ${act.activity.period}, ${act.activity.scope || ''}${es.length > 1 ? ` (${es.length} rows)` : ''}`, url: act.activity.url });
+    else trace(lender, { stage: 'discover', field: 'activity', layer, tool, result: 'none', detail: 'no loan count on this listing', url });
+  }
+}
+
+/** Fold an extra raw entry (e.g. a matched SFR Analytics profile) into a built lender record. */
+export function absorbEntry(lender, e) {
+  if (e.discoveredFrom) lender.discoveredFrom.push(e.discoveredFrom);
+  if (e.activity?.loans != null) {
+    const byRegion = (lender.activity?.byRegion || []).slice();
+    if (!byRegion.some((r) => r.url === e.activity.url && r.scope === e.activity.scope)) {
+      byRegion.push({ loans: e.activity.loans, period: e.activity.period, source: e.activity.source, url: e.activity.url, scope: e.activity.scope, state: e.activity.state || null, last90: e.activity.last90 ?? null, lastLoan: e.activity.lastLoan || null, detail: e.discoveredFrom?.detail || null });
+    }
+    lender.activity = activityFrom(byRegion);
+  }
+  lender.products = [...new Set([...(lender.products || []), ...(e.products || [])])];
+  lender.discovery ||= {};
+  lender.discovery.size ||= {};
+  for (const [k, v] of Object.entries(e.size || {})) if (v != null && lender.discovery.size[k] == null) lender.discovery.size[k] = v;
+  if (e.topStates?.length && !lender.discovery.topStates?.length) lender.discovery.topStates = e.topStates;
+  if (e.sourceProfileUrl) lender.discovery.sourceProfiles = [...new Set([...(lender.discovery.sourceProfiles || []), e.sourceProfileUrl])];
+  return lender;
+}
+
 /** Build one lender record from a group of raw entries (no network). */
 export function buildLender(group, now = new Date().toISOString()) {
   const g = group.slice().sort(byRank);
@@ -101,9 +166,7 @@ export function buildLender(group, now = new Date().toISOString()) {
     if (byRegion.some((r) => r.url === a.url && r.scope === a.scope)) continue;
     byRegion.push({ loans: a.loans, period: a.period, source: a.source, url: a.url, scope: a.scope, state: a.state || null, last90: a.last90 ?? null, lastLoan: a.lastLoan || null, detail: e.discoveredFrom?.detail || null });
   }
-  const twelve = byRegion.filter((r) => /12 months/.test(r.period) && !/national/i.test(r.scope || ''));
-  const head = (twelve.length ? twelve : byRegion).slice().sort((a, b) => b.loans - a.loans)[0] || null;
-  const activity = head ? { loans: head.loans, period: head.period, source: head.source, url: head.url, scope: head.scope, byRegion } : null;
+  const activity = activityFrom(byRegion);
 
   const phones = [];
   for (const e of g) {
@@ -152,6 +215,7 @@ export function buildLender(group, now = new Date().toISOString()) {
     descriptions: [...new Set(g.map((e) => e.description).filter(Boolean))].slice(0, 3),
     websiteFrom: withSite ? srcOf(withSite) : null,
   };
+  traceSources(lender, g);
   return lender;
 }
 
@@ -200,6 +264,8 @@ async function collect(gen, out, log, name) {
  *  resolveWebsites (default true): search the web for missing websites (free ddgs helper)
  *  includeBlocked (default false): also return blocked lenders (with lender.blocked set)
  *  thresholds   size-rule overrides (see blocklist.SIZE_DEFAULTS)
+ *  excludeIds   Set of lender ids / domains already known (earlier runs, the workspace): skipped and not counted in limit
+ *  sfraMatch    (default true when 'sfranalytics' is a source): look up unlisted lenders' SFR Analytics profiles by name
  *  shouldStop   () => boolean, checked between lenders
  *  resolveConcurrency (default 4): parallel website lookups
  *  fetcher, search: injectable for tests
@@ -236,39 +302,101 @@ export async function discoverLenders(opts = {}) {
 
   const out = [];
   const byDomain = new Map();
-  stats.blocked = {}; stats.websiteResolved = 0; stats.websiteMissing = 0; stats.duplicates = 0;
-  // Website lookups run in small parallel windows (the free search helper allows ~4 at once).
+  stats.blocked = {}; stats.websiteResolved = 0; stats.websiteMissing = 0; stats.duplicates = 0; stats.excluded = 0; stats.sfraMatched = 0;
+  const excludeIds = opts.excludeIds instanceof Set ? opts.excludeIds : (Array.isArray(opts.excludeIds) ? new Set(opts.excludeIds) : null);
+  const isExcluded = (l) => Boolean(excludeIds?.size && (excludeIds.has(l.id) || (l.domain && excludeIds.has(l.domain))));
+  // Recorded-loan activity for lenders the rankings did not list: their SFR Analytics profile, by exact name.
+  const sfra = opts.sfraMatch !== false && sources.includes('sfranalytics') ? createSfraMatcher({ fetcher, log }) : null;
+
+  async function prepare(entry) {
+    const { l } = entry;
+    if (isExcluded(l)) return;
+    const T = (field, layer, tool, result, detail, url) => trace(l, { stage: 'discover', field, layer, tool, result, detail, url });
+    const SFRA_LAYER = 'sfranalytics profile (name match)';
+    if (!sfra) T('activity', SFRA_LAYER, TOOLS.fetch, 'skipped', 'sfranalytics source not used in this run');
+    else if (l.discoveredFrom.some((d) => d.source === 'sfranalytics')) T('activity', SFRA_LAYER, TOOLS.fetch, 'skipped', 'already listed by sfranalytics');
+    else {
+      const m = await sfra.match(l).catch((e) => ({ failed: true, error: e.message }));
+      if (m?.entry) {
+        absorbEntry(l, m.entry);
+        stats.sfraMatched++;
+        T('activity', SFRA_LAYER, TOOLS.fetch, 'found', `${m.entry.activity?.loans ?? '?'} recorded loans in 12 months (national), matched by ${m.method}`, m.url);
+      } else if (m?.unavailable) T('activity', SFRA_LAYER, TOOLS.fetch, 'failed', 'lender sitemap unavailable');
+      else if (m?.failed) T('activity', SFRA_LAYER, TOOLS.fetch, 'failed', m.error || 'profile page did not load', m.url);
+      else if (m?.rejected) T('activity', SFRA_LAYER, TOOLS.fetch, 'rejected', m.rejected, m.url);
+      else T('activity', SFRA_LAYER, TOOLS.fetch, 'none', 'no profile under this name');
+    }
+    // AAPL member listings carry the member's own website, phone and address: free and exact.
+    const AAPL_LAYER = 'AAPL member listing page';
+    const aaplUrls = (l.discovery?.sourceProfiles || []).filter(isAaplListingUrl).slice(0, 2);
+    if (aaplUrls.length && opts.aaplListings !== false) {
+      if (l.website) T('website', AAPL_LAYER, TOOLS.fetch, 'skipped', 'website already known', aaplUrls[0]);
+      else {
+        for (const u of aaplUrls) {
+          const page = await fetcher.get(u, { trim: trimAaplListing });
+          const p = page ? parseAaplListing(page.html) : null;
+          if (!p) { T('website', AAPL_LAYER, TOOLS.fetch, 'failed', 'listing page did not load', u); continue; }
+          if (p.hq?.state && !l.hq.state && !l.hq.city) {
+            l.hq = { city: p.hq.city, state: p.hq.state, address: p.hq.address };
+            T('hq', AAPL_LAYER, TOOLS.fetch, 'found', p.hq.address || `${p.hq.city || ''} ${p.hq.state}`.trim(), u);
+          }
+          const ph = p.phone ? normalizePhone(p.phone.replace(/\s*(?:x|ext\.?)\s*\d+$/i, ''), 'US') : null;
+          if (ph && !l.contacts.business.phones.some((x) => x.e164 === ph.e164)) l.contacts.business.phones.push({ value: p.phone, e164: ph.e164, type: ph.type || null, source: 'aapl', url: u });
+          const d = ownDomain(p.website);
+          // One loaded listing is enough (pages are slow, ~2 MB); a second URL is tried only when the first failed.
+          if (!d) { T('website', AAPL_LAYER, TOOLS.fetch, p.website ? 'rejected' : 'none', p.website ? `listed link ${p.website} is not an own site` : 'listing shows no website', u); break; }
+          l.website = p.website; l.domain = d; l.id = d;
+          l.discovery.websiteFrom = 'aapl listing';
+          l.discoveredFrom.push({ source: 'aapl', url: u, detail: `member listing: website ${d}${p.member ? ', member ' + p.member : ''}` });
+          stats.websiteFromListings = (stats.websiteFromListings || 0) + 1;
+          T('website', AAPL_LAYER, TOOLS.fetch, 'found', p.website, u);
+          break;
+        }
+      }
+    }
+    const RES = 'Website resolver (web search)';
+    if (l.website) { T('website', RES, TOOLS.search, 'skipped', `website already known from ${l.discovery?.websiteFrom || 'a directory'}`); return; }
+    if (!resolveWebsites) { T('website', RES, TOOLS.search, 'skipped', 'website search turned off'); return; }
+    if (entry.pre || preBlocked(l, thresholds)) { T('website', RES, TOOLS.search, 'skipped', 'blocked by name/size first, no search spent'); return; }
+    const info = {};
+    const r = await resolveWebsite({ company: l.company, state: l.hq.state || l.discovery.regionState, city: l.hq.city }, { search, log, info })
+      .catch((e) => { info.error = e.message; return null; });
+    if (r) {
+      l.website = r.website; l.domain = r.domain; l.id = r.domain;
+      l.discovery.websiteFrom = `search (${r.method} match)`;
+      l.discoveredFrom.push({ source: 'website_search', url: r.url, detail: `website matched by ${r.method}: "${(r.title || '').slice(0, 80)}"` });
+      stats.websiteResolved++;
+      T('website', RES, TOOLS.search, 'found', `${r.website} (${r.method} matches the name${info.cached ? ', cached' : ''}): "${(r.title || '').slice(0, 80)}"`, r.url);
+    } else if (info.error || info.unavailable) T('website', RES, TOOLS.search, 'failed', info.error || 'search helper unavailable');
+    else T('website', RES, TOOLS.search, 'none', `no result whose domain or title matches the name${info.cached ? ' (cached)' : ''}`);
+  }
+
+  // Preparation (profile match + website search) runs in small parallel windows (the free search helper allows ~4 at once).
   const conc = Math.max(1, opts.resolveConcurrency || 4);
-  const lookups = new Map();
-  const lookup = (i) => {
-    const { l, pre } = ranked[i] || {};
-    if (!l || l.website || !resolveWebsites || pre || lookups.has(i)) return;
-    lookups.set(i, resolveWebsite({ company: l.company, state: l.hq.state || l.discovery.regionState, city: l.hq.city }, { search, log }).catch(() => null));
-  };
+  const preps = new Map();
+  const prep = (i) => { if (ranked[i] && !preps.has(i)) preps.set(i, prepare(ranked[i]).catch((e) => log?.(`discover: ${e.message}`))); };
   for (let i = 0; i < ranked.length; i++) {
     const { l } = ranked[i];
     if (shouldStop()) break;
     if (out.filter((x) => !x.blocked).length >= limit) break;
-    for (let j = i; j < i + conc; j++) lookup(j);
-    if (lookups.has(i)) {
-      const r = await lookups.get(i);
-      lookups.delete(i);
-      if (r) {
-        l.website = r.website; l.domain = r.domain; l.id = r.domain;
-        l.discovery.websiteFrom = `search (${r.method} match)`;
-        l.discoveredFrom.push({ source: 'website_search', url: r.url, detail: `website matched by ${r.method}: "${(r.title || '').slice(0, 80)}"` });
-        stats.websiteResolved++;
-      }
-    }
+    if (isExcluded(l)) { stats.excluded++; continue; }
+    for (let j = i; j < i + conc; j++) prep(j);
+    await preps.get(i);
+    preps.delete(i);
+    // Known from earlier runs once its website is known (id = domain).
+    if (isExcluded(l)) { stats.excluded++; continue; }
     if (!l.website) { stats.websiteMissing++; l.notes.push('discover: website not found'); }
     if (l.domain && byDomain.has(l.domain)) {
       const keep = byDomain.get(l.domain);
+      const trail = [...(keep.trace || []), ...(l.trace || [])];
       Object.assign(keep, mergeLenders(keep, l));
+      keep.trace = trail;
+      trace(keep, { stage: 'discover', field: 'website', layer: 'Duplicate check (same website)', tool: TOOLS.rules, result: 'confirmed', detail: `"${l.company}" has the same website ${l.domain}; records merged` });
       keep.discovery = { ...l.discovery, ...keep.discovery, aliases: [...new Set([...(keep.discovery?.aliases || []), l.company, ...(l.discovery?.aliases || [])])] };
       stats.duplicates++;
       continue;
     }
-    applyBlocklist(l, { thresholds });
+    applyBlocklist(l, { thresholds, traceStage: 'discover' });
     if (l.blocked) stats.blocked[l.blocked] = (stats.blocked[l.blocked] || 0) + 1;
     if (l.domain) byDomain.set(l.domain, l);
     if (l.blocked && !includeBlocked) continue;
@@ -277,7 +405,7 @@ export async function discoverLenders(opts = {}) {
   }
   stats.returned = out.length;
   stats.fetch = { ...fetcher.stats };
-  log?.(`discover: returned ${out.length} lenders (${stats.websiteResolved} websites found by search, ${stats.websiteMissing} without website, blocked ${JSON.stringify(stats.blocked)})`);
+  log?.(`discover: returned ${out.length} lenders (${stats.websiteResolved} websites found by search, ${stats.websiteMissing} without website, ${stats.sfraMatched} sfranalytics profiles matched, ${stats.excluded} already known, blocked ${JSON.stringify(stats.blocked)})`);
   return out;
 }
 

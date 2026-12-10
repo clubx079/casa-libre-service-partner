@@ -47,6 +47,9 @@ describe('tidyTitle (real titles from the 2026-12-10 gold run)', () => {
     ['CEO & Founder “Mr. Private Lender”', 'CEO & Founder'],
     ['Co-Founder & Managing Partner', 'Co-Founder & Managing Partner'],
     ['President', 'President'],
+    ['Founder (Residential Mortgage Loan Originator, NMLS ID#', 'Founder'],
+    ['Our founder', 'Founder'],
+    ['– FOUNDER AND CEO', 'Founder And CEO'],
   ])('%s', (raw, want) => expect(tidyTitle(raw)).toBe(want));
 });
 

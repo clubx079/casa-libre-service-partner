@@ -1,6 +1,7 @@
 // Big / national lenders, banks and credit unions that the lead list must drop.
 // applyBlocklist(lender) sets lender.blocked ('big_lender' | 'bank' | 'credit_union') with a note.
 import { normCompany, rootDomainOf } from './schema.js';
+import { trace, TOOLS } from './trace.js';
 
 // National private / DSCR / fix-and-flip / non-QM lenders, retail mortgage giants and aggregators.
 // names: compared after normCompany() (lowercase, no punctuation, no LLC/Inc/Group); a lender matches
@@ -67,6 +68,7 @@ export const BIG_LENDERS = [
   { names: ['jwb real estate capital'], domains: ['jwbcapital.com'] },
   { names: ['capitaledge funding'], domains: ['capitaledgefunding.com'] },
   { names: ['logan finance'], domains: ['loganfinance.com'] },
+  { names: ['dlp lending', 'dlp lending fund', 'dlp capital', 'dlp real estate capital'], domains: ['dlpcapital.com', 'dlplending.com'] },
   // Non-QM / DSCR wholesale and retail mortgage giants
   { names: ['angel oak', 'angel oak mortgage', 'angel oak mortgage solutions'], domains: ['angeloakms.com'] },
   { names: ['deephaven', 'deephaven mortgage'], domains: ['deephavenmortgage.com'] },
@@ -124,18 +126,27 @@ const index = (() => {
   return { names, domains };
 })();
 
+// Abbreviations used in recorded / truncated lender names ("Foundation Mtg Funding", "Easy Street Cap").
+const ABBREV = [[/\bmtge?\b/g, 'mortgage'], [/\bcap\b/g, 'capital'], [/\bfinl?\b/g, 'financial'], [/\blndg\b/g, 'lending'], [/\bfdg\b/g, 'funding']];
+const TAIL_WORDS = ['capital', 'lending', 'lenders', 'loans', 'financial', 'finance', 'funding', 'mortgage', 'mortgages', 'corporation', 'partners', 'investments', 'services', 'holdings', 'residential', 'wholesale'];
+const expandAbbrev = (n) => ABBREV.reduce((s, [re, w]) => s.replace(re, w), n);
+
 /** Matching big-lender entry for a company name / domain, else null. */
 export function bigLenderMatch(name, domain) {
   const d = rootDomainOf(domain);
   if (d && index.domains.has(d)) return index.domains.get(d);
-  const n = normCompany(name);
+  const n = expandAbbrev(normCompany(name));
   if (!n) return null;
   if (index.names.has(n)) return index.names.get(n);
   for (const [alias, b] of index.names) {
+    // Directory names cut off at a fixed width ("Velocity Commercial Capita" for "... Capital").
+    if (n.includes(' ') && n.length >= 10 && alias.startsWith(n) && alias.length - n.length <= 3 && !alias.slice(n.length).includes(' ')) return b;
     if (alias.length < 4 || !n.startsWith(alias + ' ')) continue;
     let rest = n.slice(alias.length + 1);
     while (rest && GENERIC_TAIL.test(rest)) rest = rest.replace(GENERIC_TAIL, '').trim();
     if (!rest) return b;
+    // Directory names cut off mid-word ("Velocity Commercial Capita").
+    if (!rest.includes(' ') && rest.length >= 4 && TAIL_WORDS.some((w) => w !== rest && w.startsWith(rest))) return b;
   }
   return null;
 }
@@ -153,7 +164,7 @@ export function bankOrCreditUnionByName(name) {
 
 // Recorded-mortgage data (SFR Analytics) also lists lenders of record that are not private lenders:
 // governments (down-payment assistance), law firms / trustees, title companies, HOAs, churches, etc.
-const NON_LENDER_NAME = /\b(?:county of|board of county|city of|town of|village of|state of|commonwealth|dept|department|secretary of|housing (?:finance|authority|development)|redevelopment|community (?:development|redevelopment|land trust)|habitat for humanity|hud\b|usda|veterans affairs|school district|attorneys?|law (?:firm|group|offices?)|esq\b|title (?:co|company|insurance|agency)|escrow|homeowners? assoc|hoa\b|condominium assoc|church|ministr(?:y|ies)|university|college|hospital|custodian|fbo|ira)\b|\b(?:cnty|county|p\.?a\.?|pllc|cpa)$/i;
+const NON_LENDER_NAME = /\b(?:county of|board of county|city of|town of|village of|state of|commonwealth|dept|department|secretary of|housing (?:finance|authority|development)|redevelopment|community (?:development|redevelopment|land trust)|habitat for humanity|hud\b|usda|veterans affairs|school district|attorneys?|law (?:firm|group|offices?)|esq\b|title (?:co|company|insurance|agency)|escrow|homeowners? assoc|hoa\b|condominium assoc|church|ministr(?:y|ies)|assembl(?:y|ies) of god|baptist|lutheran|methodist|presbyterian|catholic|diocese|university|college|hospital|custodian|fbo|ira)\b|\b(?:cnty|county|p\.?a\.?|pllc|cpa)$/i;
 
 /** Name says it's a government body, law firm, title/escrow company, association, etc. -> reason string, else null. */
 export function nonLenderByName(name) {
@@ -167,7 +178,8 @@ export const SIZE_DEFAULTS = {
   metroLoans12: 200, // one metro's recorded loans in 12 months
   nationalLoans12: 500, // all recorded loans in 12 months
   quarterLoans: 100, // one state's loans in a quarter (Forecasa)
-  statesActive: 20, // states with recorded loans
+  statesActive: 20, // states with recorded loans ...
+  multiStateLoans12: 100, // ... and at least this many recorded loans in 12 months nationally (when known)
   topListStates: 6, // states where it sits in a published top list
 };
 
@@ -185,7 +197,10 @@ export function sizeVerdict(lender, opts = {}) {
     else if (!quarter && !/metro|national/i.test(r.scope || '') && r.loans >= t.stateLoans12) reasons.push(`${r.loans} loans/12 mo in ${r.scope}`);
   }
   const size = lender.discovery?.size || {};
-  if (size.statesActive != null && size.statesActive >= t.statesActive) reasons.push(`active in ${size.statesActive} states`);
+  // Many states alone is not "big": a small shop can have a few loans in 25 states. Needs real volume too.
+  if (size.statesActive != null && size.statesActive >= t.statesActive && (size.loans12National == null || size.loans12National >= t.multiStateLoans12)) {
+    reasons.push(`active in ${size.statesActive} states${size.loans12National != null ? ` with ${size.loans12National} loans/12 mo` : ''}`);
+  }
   if (size.loans12National != null && size.loans12National >= t.nationalLoans12) reasons.push(`${size.loans12National} loans/12 mo nationally`);
   if (size.ffTier === 'national_giant' || size.ffTier === 'large_in_state') reasons.push(`FlipperForce tier: ${size.ffTier.replace(/_/g, ' ')}`);
   const listStates = new Set(regions.filter((r) => r.state && /elementix|forecasa|top|#/i.test(`${r.scope} ${r.detail || ''}`)).map((r) => r.state));
@@ -196,35 +211,48 @@ export function sizeVerdict(lender, opts = {}) {
 /**
  * Sets lender.blocked (never clears an existing block) for big/national lenders, banks and credit
  * unions (by name or domain) and for size. Returns the same lender.
+ * opts.traceStage ('discover' | 'qualify'): record each rule's outcome in the research trail (field 'blocked').
  */
 export function applyBlocklist(lender, opts = {}) {
-  if (lender.blocked) return lender;
+  const stage = opts.traceStage || null;
+  const T = (layer, result, detail) => { if (stage) trace(lender, { stage, field: 'blocked', layer, tool: TOOLS.rules, result, detail }); };
+  if (lender.blocked) { T('Blocklist rules', 'skipped', `already blocked as ${lender.blocked}`); return lender; }
   const names = [lender.company, ...(lender.discovery?.aliases || [])];
   for (const n of names) {
     const b = bigLenderMatch(n, lender.domain);
     if (b) {
       lender.blocked = b.reason || 'big_lender';
-      lender.notes.push(`blocklist: ${b.reason === 'not_lender' ? 'marketplace/directory' : 'big/national lender'} (${b.names[0]})`);
+      const what = b.reason === 'not_lender' ? 'marketplace/directory' : 'big/national lender';
+      lender.notes.push(`blocklist: ${what} (${b.names[0]})`);
+      T('Big-lender / marketplace list', 'blocked', `${what}: "${n}"${lender.domain ? ` / ${lender.domain}` : ''} matches ${b.names[0]}`);
       return lender;
     }
   }
+  T('Big-lender / marketplace list', 'none', `no name or domain on the list (${BIG_LENDERS.length} entries)`);
   const bc = names.map(bankOrCreditUnionByName).find(Boolean);
   if (bc) {
     lender.blocked = bc;
     lender.notes.push(`blocklist: ${bc === 'bank' ? 'bank' : 'credit union'} by name`);
+    T('Bank / credit-union name rule', 'blocked', `name says ${bc === 'bank' ? 'bank' : 'credit union'}`);
     return lender;
   }
+  T('Bank / credit-union name rule', 'none', 'name is not a bank or credit union');
   const nl = names.map(nonLenderByName).find(Boolean);
   if (nl) {
     lender.blocked = 'not_lender';
     lender.notes.push(`blocklist: ${nl}`);
+    T('Non-lender name rule', 'blocked', nl);
     return lender;
   }
+  T('Non-lender name rule', 'none', 'name is not a government body, law/title firm, association');
   if (opts.size !== false) {
     const v = sizeVerdict(lender, opts.thresholds);
     if (v.big) {
       lender.blocked = 'big_lender';
       lender.notes.push(`blocklist: size rule (${v.reasons.slice(0, 3).join('; ')})`);
+      T('Size rule (recorded loans, states)', 'blocked', v.reasons.slice(0, 3).join('; '));
+    } else {
+      T('Size rule (recorded loans, states)', 'none', lender.activity?.loans != null ? `small enough: ${lender.activity.loans} loans (${lender.activity.scope || lender.activity.period})` : 'no size data; kept');
     }
   }
   return lender;

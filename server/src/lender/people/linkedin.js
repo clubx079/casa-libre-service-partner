@@ -5,12 +5,14 @@
 import { parseResult, companyMatch, domainLabelOf, shortCompany } from '../../enrich/linkedin.js';
 import { isPersonName, cleanPersonName, sameFullName, leadershipTitle } from './names.js';
 import { normalizeLinkedIn } from './website.js';
+import { firstTitle } from './mentions.js';
 
 const FORMER = /\b(former(ly)?|ex-|previously|retired|past)\b/i;
 
 /** Parse a search result for a person profile; null if it isn't one. Exported for tests. */
 export function parseProfileResult(r) {
-  const p = parseResult(r);
+  // The search helper sometimes glues the next results' titles onto this one ("... - HomeVestors ...Alex Buriak - Founder").
+  const p = parseResult({ ...r, title: firstTitle(r?.title) });
   if (!p) return null;
   const name = cleanPersonName(p.name);
   if (!isPersonName(name)) return null;

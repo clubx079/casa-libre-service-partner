@@ -10,6 +10,7 @@ import { rootDomainOf } from './schema.js';
 import { applyBlocklist, bankOrCreditUnionByName } from './blocklist.js';
 import { createFetcher, jsonCacheGet, jsonCacheSet } from './sources/fetch.js';
 import { productsFromText } from './sources/products.js';
+import { trace, clearTrace, TOOLS } from './trace.js';
 
 const TYPES = ['direct_lender', 'broker', 'bank', 'credit_union', 'not_lender', 'unknown'];
 const PRODUCTS = ['dscr', 'fix_flip', 'bridge', 'construction', 'hard_money', 'rental', 'commercial'];
@@ -156,25 +157,53 @@ const getSiteFetcher = (log) => (siteFetcher ||= createFetcher({ namespace: 'len
 
 const visibleLen = (html) => pageText(html || '').length;
 
-async function loadPage(url, { fetcher, render, log }) {
+// Bot walls: the page is skipped (never solved or worked around).
+const BOT_WALL = /attention required! \| cloudflare|access denied|checking your browser|are you a robot|sucuri website firewall|<title>just a moment\.\.\.<\/title>/i;
+
+async function loadPage(url, { fetcher, render, log, info = {} }) {
   let page = await fetcher.get(url);
-  if (page && /attention required! \| cloudflare|access denied|checking your browser|are you a robot|sucuri website firewall/i.test(page.html.slice(0, 20000))) page = null;
-  if (render && (!page || visibleLen(page.html) < 400)) {
+  if (page && BOT_WALL.test(page.html.slice(0, 20000))) { info.blocked = true; page = null; }
+  if (render && !info.blocked && (!page || visibleLen(page.html) < 400)) {
     const cached = jsonCacheGet('lender-render', url, 21);
-    if (cached) return cached;
-    const r = await renderPage(url, 20000).catch((e) => { log?.(`qualify: render failed for ${url}: ${e.message.split('\n')[0]}`); return null; });
-    if (r && visibleLen(r.html) > (page ? visibleLen(page.html) : 0)) { jsonCacheSet('lender-render', url, r); return r; }
+    if (cached) { info.rendered = true; return cached; }
+    const r = await renderPage(url, 20000).catch((e) => { info.renderError = e.message.split('\n')[0]; log?.(`qualify: render failed for ${url}: ${info.renderError}`); return null; });
+    if (r && BOT_WALL.test(String(r.html || '').slice(0, 20000))) { info.blocked = true; return page; }
+    if (r && visibleLen(r.html) > (page ? visibleLen(page.html) : 0)) { info.rendered = true; jsonCacheSet('lender-render', url, r); return r; }
   }
   return page;
+}
+
+// "91+ Loans Funded as of December 2026", "we have funded over 1,200 loans", "500+ deals closed".
+const CLAIM_RES = [
+  /\b(\d{1,3}(?:,\d{3})+|\d{2,6})\s*\+?\s*(?:loans|deals|transactions|projects)\s+(?:funded|closed|originated|completed)\b/i,
+  /\b(?:funded|closed|originated)\s+(?:over |more than |nearly |approximately |\+)?(\d{1,3}(?:,\d{3})+|\d{2,6})\s*\+?\s+(?:loans|deals|transactions|real estate loans|investor loans)\b/i,
+];
+
+/** Loan count the lender states on its own site -> { loans, text, url, asOf } | null (largest claim). */
+export function siteLoanClaim(pages) {
+  let best = null;
+  for (const p of pages || []) {
+    for (const re of CLAIM_RES) {
+      const m = String(p.text || '').match(re);
+      if (!m) continue;
+      const loans = Number(m[1].replace(/,/g, ''));
+      if (!(loans >= 10 && loans <= 50000)) continue;
+      const tail = String(p.text).slice(m.index, m.index + m[0].length + 40);
+      const asOf = (tail.match(/\bas of\s+((?:[A-Z][a-z]+\s+)?\d{4})/i) || [])[1] || null;
+      if (!best || loans > best.loans) best = { loans, text: m[0].replace(/\s+/g, ' ').trim(), url: p.url, asOf };
+    }
+  }
+  return best;
 }
 
 // Keep the start and the footer (FDIC / NCUA / NMLS lines live there).
 const capText = (t) => (t.length > 9500 ? `${t.slice(0, 8000)} … ${t.slice(-1500)}` : t);
 
 /** Fetch home + up to maxPages-1 loan/about pages -> [{ url, label, text }] (text capped). */
-export async function readLenderSite(website, { fetcher: f, render = true, maxPages = 4, log } = {}) {
+export async function readLenderSite(website, { fetcher: f, render = true, maxPages = 4, log, info = {} } = {}) {
+  // info (optional, for the research trail): { blocked, rendered, renderError }
   const fetcher = f || getSiteFetcher(log);
-  const home = await loadPage(website, { fetcher, render, log });
+  const home = await loadPage(website, { fetcher, render, log, info });
   if (!home) return [];
   const pages = [{ url: home.url || website, label: 'home', text: capText(pageText(home.html)), html: home.html }];
   const links = pickLoanPages(cheerio.load(home.html), home.url || website, maxPages - 1);
@@ -276,52 +305,131 @@ export async function llmClassify({ company, website, pages, log }) {
 
 // ---------- stage ----------
 
+/** Largest recorded loan count (county recordings via sfranalytics / privatelenderlink), 0 when none. */
+export function recordedLoans(lender) {
+  const rows = [...(lender.activity?.byRegion || []), lender.activity].filter((a) => a && !a.selfReported && /sfranalytics|privatelenderlink/.test(a.source || ''));
+  return rows.reduce((m, a) => Math.max(m, Number(a.loans) || 0), 0);
+}
+
 /**
- * qualifyLender(lender, { llm=true, render=true, maxPages=4, maxLlmCalls=Infinity, fetcher, log })
- * Fills type, typeEvidence, products; sets blocked for bank / credit_union / not_lender (conf >= 0.6)
- * and re-applies the big-lender blocklist with the final domain. Returns the same record.
+ * qualifyLender(lender, { llm=true, render=true, maxPages=4, maxLlmCalls=Infinity, blockBrokers=true, fetcher, log })
+ * Fills type, typeEvidence, products; sets blocked for bank / credit_union / not_lender (conf >= 0.6) and for
+ * clear pure brokers (conf >= 0.8, no direct-lender wording), and re-applies the big-lender blocklist with the
+ * final domain. Records every check in the research trail (lender.trace, stage 'qualify'). Returns the same record.
  */
 export async function qualifyLender(lender, opts = {}) {
-  const { llm = true, render = true, maxPages = 4, maxLlmCalls = Infinity, log } = opts;
+  const { llm = true, render = true, maxPages = 4, maxLlmCalls = Infinity, blockBrokers = true, log } = opts;
   const fetcher = opts.fetcher || getSiteFetcher(log);
   lender.notes ||= [];
+  clearTrace(lender, 'qualify');
+  const T = (field, layer, tool, result, detail, url) => trace(lender, { stage: 'qualify', field, layer, tool, result, detail, url });
   let pages = [];
+  const SITE = 'Lender website (read)';
   if (lender.website) {
-    pages = await readLenderSite(lender.website, { fetcher, render, maxPages, log }).catch((e) => { lender.notes.push(`qualify: ${e.message}`); return []; });
+    const info = {};
+    let err = null;
+    pages = await readLenderSite(lender.website, { fetcher, render, maxPages, log, info }).catch((e) => { err = e.message; lender.notes.push(`qualify: ${e.message}`); return []; });
+    const tool = info.rendered ? TOOLS.browser : TOOLS.fetch;
     if (!pages.length) lender.notes.push('qualify: website unreachable');
+    if (pages.length) T('website', SITE, tool, 'confirmed', `${pages.length} page(s) read: ${pages.map((p) => p.label).join(', ')}`.slice(0, 300), pages[0].url);
+    else if (info.blocked) T('website', SITE, tool, 'blocked', 'bot protection page (CAPTCHA / firewall); site skipped', lender.website);
+    else T('website', SITE, tool, 'failed', err || info.renderError || 'unreachable (no page, robots.txt refusal or error)', lender.website);
   } else {
     lender.notes.push('qualify: no website; classified from directory text only');
+    T('website', SITE, TOOLS.fetch, 'skipped', 'no website found in discovery');
   }
   // Directory descriptions are weaker evidence but better than nothing.
   const dirTexts = (lender.discovery?.descriptions || []).map((t, i) => ({ url: lender.discovery?.sourceProfiles?.[i] || null, label: 'directory', text: t }));
-  const fromSite = pages.length > 0;
+  let fromSite = pages.length > 0;
   let r = classifyTexts(fromSite ? pages : dirTexts, { company: lender.company });
   if (!fromSite && r.type !== 'bank' && r.type !== 'credit_union') {
     r.confidence = Math.min(r.confidence, 0.5);
     r.unsure = true;
     r.reasons = ['no site text; from directory description', ...r.reasons].slice(0, 6);
   }
+  const RULES_LAYER = fromSite ? 'Qualify rules (site text)' : 'Qualify rules (directory text)';
+  if (!fromSite && !dirTexts.length && r.type !== 'bank' && r.type !== 'credit_union') T('type', RULES_LAYER, TOOLS.rules, 'skipped', 'no site text and no directory description');
+  else T('type', RULES_LAYER, TOOLS.rules, r.unsure ? 'none' : 'found', `${r.type} (${r.confidence})${r.unsure ? ', unsure' : ''}: ${r.reasons[0] || ''}`, r.url);
   let method = 'rules';
-  if (r.unsure && fromSite && llm && llmUsage.calls < maxLlmCalls) {
+  const AI_LAYER = 'Claude type check';
+  if (!r.unsure) T('type', AI_LAYER, TOOLS.claude, 'skipped', 'rules were sure');
+  else if (!fromSite) T('type', AI_LAYER, TOOLS.claude, 'skipped', 'no site text to read');
+  else if (!llm) T('type', AI_LAYER, TOOLS.claude, 'skipped', 'Claude turned off for this run');
+  else if (llmUsage.calls >= maxLlmCalls) T('type', AI_LAYER, TOOLS.claude, 'skipped', `Claude call cap (${maxLlmCalls}) reached`);
+  else if (!config.anthropicKey) T('type', AI_LAYER, TOOLS.claude, 'skipped', 'no Claude key configured');
+  else {
     const ai = await llmClassify({ company: lender.company, website: lender.website, pages, log });
     if (ai && ai.type !== 'unknown') {
       method = 'claude';
-      r = { type: ai.type, confidence: Math.round(Math.min(0.9, ai.confidence) * 100) / 100, reasons: [...ai.reasons.map((x) => `claude: ${x}`), ...r.reasons.slice(0, 2)], url: r.url, products: [...new Set([...r.products, ...ai.products])] };
-    }
+      r = { type: ai.type, confidence: Math.round(Math.min(0.9, ai.confidence) * 100) / 100, reasons: [...ai.reasons.map((x) => `claude: ${x}`), ...r.reasons.slice(0, 2)], url: r.url, products: [...new Set([...r.products, ...ai.products])], scores: r.scores };
+      T('type', AI_LAYER, TOOLS.claude, 'found', `${ai.type} (${r.confidence}): ${ai.reasons[0] || ''}`, lender.website);
+    } else if (ai) T('type', AI_LAYER, TOOLS.claude, 'none', 'Claude could not tell from the text', lender.website);
+    else T('type', AI_LAYER, TOOLS.claude, 'failed', llmUsage.disabledReason ? 'Claude unavailable' : 'Claude call failed or unreadable answer', lender.website);
+  }
+  // Recorded loans prove a lender of record. A site that reads as "not a lender" then is either a namesake found
+  // by web search (drop the site: a blank beats a wrong value) or a site that says little about lending (keep).
+  const recorded = recordedLoans(lender);
+  let keepReason = null;
+  if (fromSite && r.type === 'not_lender' && r.confidence >= 0.6 && recorded >= 3) {
+    if (/^search/.test(lender.discovery?.websiteFrom || '')) {
+      const wrong = lender.domain || lender.website;
+      lender.notes.push(`qualify: website ${wrong} (found by web search) is not a lender but ${lender.company} has ${recorded} recorded loans: site rejected as a namesake`);
+      T('website', 'Namesake check', TOOLS.rules, 'rejected', `${wrong} reads as not a lender (${r.reasons[0] || ''}) while the company has ${recorded} recorded loans; site dropped`.slice(0, 300), lender.website);
+      lender.website = null; lender.domain = null;
+      lender.discovery ||= {};
+      lender.discovery.rejectedWebsite = wrong;
+      r = { type: 'unknown', confidence: 0, reasons: [`website ${wrong} found by search was a namesake; no site text`], url: null, products: [], unsure: true };
+      fromSite = false;
+      pages = [];
+    } else keepReason = `${recorded} recorded loans outweigh a site that says little about lending`;
+  }
+  // A lender directory listed it as a lender and the site just says little (few lending words): keep it, unblocked.
+  const LENDER_DIRS = /^(aapl|flipperforce|privatelenderlink)$/;
+  if (!keepReason && fromSite && r.type === 'not_lender' && /^almost no lending words/.test(r.reasons?.[0] || '')
+    && !/^search/.test(lender.discovery?.websiteFrom || '') && (lender.discoveredFrom || []).some((d) => LENDER_DIRS.test(d.source))) {
+    keepReason = 'listed as a lender by a lender directory; its site says little about lending';
   }
   // A website found by web search can belong to a namesake; say so when the site doesn't look like a private lender.
-  if (fromSite && /^search/.test(lender.discovery?.websiteFrom || '') && !(r.type === 'direct_lender' && r.confidence >= 0.6)) {
-    lender.notes.push(`qualify: website ${lender.domain || lender.website} was found by web search and its text does not clearly show a private lender; it may be a namesake`);
+  if (fromSite && /^search/.test(lender.discovery?.websiteFrom || '')) {
+    if (!(r.type === 'direct_lender' && r.confidence >= 0.6)) {
+      lender.notes.push(`qualify: website ${lender.domain || lender.website} was found by web search and its text does not clearly show a private lender; it may be a namesake`);
+      T('website', 'Namesake check', TOOLS.rules, 'none', `site found by web search does not clearly show a private lender (${r.type}); it may be a namesake`, lender.website);
+    } else T('website', 'Namesake check', TOOLS.rules, 'confirmed', 'site found by web search reads as a direct private lender', lender.website);
   }
   lender.type = r.type;
   lender.typeEvidence = { confidence: r.confidence, reasons: r.reasons, url: r.url, method };
   lender.products = [...new Set([...(lender.products || []), ...(r.products || [])])];
-  if (!lender.blocked) {
-    if (r.type === 'bank' || r.type === 'credit_union') lender.blocked = r.type;
-    else if (r.type === 'not_lender' && r.confidence >= 0.6) lender.blocked = 'not_lender';
-    if (lender.blocked) lender.notes.push(`qualify: blocked as ${lender.blocked} (${r.reasons[0] || ''})`.slice(0, 200));
+
+  // Activity the lender states on its own site, only when no recorded count is known (a claim, marked as such).
+  const ACT = 'Own website loan-count claim';
+  if (!fromSite) T('activity', ACT, TOOLS.rules, 'skipped', 'no site text');
+  else {
+    const claim = siteLoanClaim(pages);
+    if (!claim) T('activity', ACT, TOOLS.rules, 'none', 'no "N loans funded/closed" statement on the pages read', pages[0].url);
+    else if (lender.activity?.loans != null) {
+      lender.discovery ||= {};
+      lender.discovery.siteClaim = claim;
+      T('activity', ACT, TOOLS.rules, 'found', `site says "${claim.text}"${claim.asOf ? ` (as of ${claim.asOf})` : ''}; recorded count kept as headline`, claim.url);
+    } else {
+      lender.activity = { loans: claim.loans, period: claim.asOf ? `all time, as of ${claim.asOf} (self-reported)` : 'all time (self-reported on own site)', source: 'website', url: claim.url, scope: 'self-reported', selfReported: true, byRegion: [] };
+      T('activity', ACT, TOOLS.rules, 'found', `site says "${claim.text}"${claim.asOf ? ` (as of ${claim.asOf})` : ''}; used as activity (self-reported)`, claim.url);
+    }
   }
-  applyBlocklist(lender, { size: false });
+
+  const TYPE_RULE = 'Qualify type rule';
+  if (!lender.blocked) {
+    const pureBroker = blockBrokers && r.type === 'broker' && r.confidence >= 0.8 && (r.scores?.D ?? 0) < 2;
+    if (r.type === 'bank' || r.type === 'credit_union') lender.blocked = r.type;
+    else if (r.type === 'not_lender' && r.confidence >= 0.6 && !keepReason) lender.blocked = 'not_lender';
+    else if (pureBroker) lender.blocked = 'broker';
+    if (lender.blocked) {
+      lender.notes.push(`qualify: blocked as ${lender.blocked} (${r.reasons[0] || ''})`.slice(0, 200));
+      T('blocked', TYPE_RULE, TOOLS.rules, 'blocked', `${lender.blocked} (${r.confidence}): ${r.reasons[0] || ''}`, r.url);
+    } else {
+      T('blocked', TYPE_RULE, TOOLS.rules, 'none', `kept: type ${r.type} (${r.confidence})${r.type === 'broker' ? ' — broker not clear enough to block' : ''}${r.type === 'not_lender' ? (keepReason ? ` — ${keepReason}` : ' — not sure enough to block') : ''}`, r.url);
+    }
+  } else T('blocked', TYPE_RULE, TOOLS.rules, 'skipped', `already blocked as ${lender.blocked}`);
+  applyBlocklist(lender, { size: false, traceStage: 'qualify' });
   lender.stages ||= {};
   lender.stages.qualify = new Date().toISOString();
   return lender;
