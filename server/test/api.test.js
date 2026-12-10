@@ -1,28 +1,27 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createFakePostgrest } from './helpers/fakePostgrest.js';
 import { config } from '../src/config.js';
 import { connect, disconnect, usageRepo, dayKey, col } from '../src/db.js';
 import { createApp, seedAdmin } from '../src/app.js';
 
-let mongo;
+let fakeDb;
 let app;
 const ADMIN = { email: 'Admin@Example.com', password: 'admin-pass-123' };
 
 beforeAll(async () => {
-  mongo = await MongoMemoryServer.create();
+  fakeDb = createFakePostgrest('app.example.test');
   Object.assign(config, {
     jwtSecret: 'test-secret', encryptionKey: 'a'.repeat(64),
     adminEmail: ADMIN.email, adminPassword: ADMIN.password, defaultDailyQuota: 100,
   });
-  await connect(mongo.getUri('leadgen-test'));
+  await connect({ url: 'https://x.app.example.test', key: 'sk_test', fetchImpl: fakeDb.fetchImpl });
   await seedAdmin();
   app = createApp();
 }, 120000);
 
 afterAll(async () => {
   await disconnect();
-  await mongo?.stop();
 });
 
 const auth = (t) => ({ authorization: `Bearer ${t}` });

@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import request from 'supertest';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createFakePostgrest } from './helpers/fakePostgrest.js';
 import { config } from '../src/config.js';
 import { connect, disconnect, usageRepo, col } from '../src/db.js';
 import { createApp, seedAdmin, seedWorkspace } from '../src/app.js';
 
 // Lender leads routes, with the Lead Finder DB replaced by an in-memory fake PostgREST.
-let mongo; let app; const ws = {};
+let app; const ws = {};
 const ADMIN = { email: 'admin@example.com', password: 'admin-pass-123' };
 const store = [];
 const realFetch = globalThis.fetch;
@@ -24,9 +24,8 @@ function fakeDb(url, init = {}) {
 }
 
 beforeAll(async () => {
-  mongo = await MongoMemoryServer.create();
   Object.assign(config, { jwtSecret: 'test-secret', encryptionKey: 'a'.repeat(64), adminEmail: ADMIN.email, adminPassword: ADMIN.password, defaultDailyQuota: 100 });
-  await connect(mongo.getUri('leadgen-lender-test'));
+  await connect({ url: 'https://x.app.example.test', key: 'sk_test', fetchImpl: createFakePostgrest('app.example.test').fetchImpl });
   await seedAdmin();
   app = createApp();
   const admin = (await request(app).post('/api/auth/login').send({ kind: 'admin', ...ADMIN })).body.token;
@@ -42,7 +41,7 @@ beforeAll(async () => {
 }, 120000);
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
-afterAll(async () => { await disconnect(); await mongo?.stop(); });
+afterAll(async () => { await disconnect(); });
 
 const get = (name, path) => request(app).get(`/api/workspaces/${ws[name].uuid}${path}`).set({ authorization: `Bearer ${ws[name].token}` });
 const withDb = () => { vi.stubEnv('LEADFINDER_DB_URL', 'https://aa.db.example.test'); vi.stubEnv('LEADFINDER_DB_SECRET_KEY', 'sk_test'); vi.stubGlobal('fetch', fakeDb); };
@@ -97,8 +96,8 @@ describe('no-limit workspaces and the seeded workspace', () => {
   const SEED = { SEED_WORKSPACE_UUID: '0b8f3f5e-6a51-4c3e-9d0e-3f6f1c2a7b10', SEED_WORKSPACE_NAME: 'Airo', SEED_WORKSPACE_DAILY_QUOTA: '0', SEED_WORKSPACE_EMAIL: 'Owner@Example.com', SEED_WORKSPACE_PASSWORD: 'owner-pass-123' };
 
   it('creates the seeded workspace once, with no limit and a working owner login', async () => {
-    expect(await seedWorkspace(SEED)).toEqual({ uuid: SEED.SEED_WORKSPACE_UUID, created: true });
-    expect(await seedWorkspace({ ...SEED, SEED_WORKSPACE_NAME: 'Changed' })).toEqual({ uuid: SEED.SEED_WORKSPACE_UUID, created: false });
+    expect(await seedWorkspace(SEED)).toEqual({ uuid: SEED.SEED_WORKSPACE_UUID, created: true, ownerAdded: true });
+    expect(await seedWorkspace({ ...SEED, SEED_WORKSPACE_NAME: 'Changed' })).toEqual({ uuid: SEED.SEED_WORKSPACE_UUID, created: false, ownerAdded: false });
     const w = await col('workspaces').findOne({ uuid: SEED.SEED_WORKSPACE_UUID });
     expect(w).toMatchObject({ name: 'Airo', dailyQuota: 0 });
     const login = await request(app).post('/api/auth/login').send({ kind: 'user', email: 'owner@example.com', password: SEED.SEED_WORKSPACE_PASSWORD });

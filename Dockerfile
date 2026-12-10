@@ -1,10 +1,10 @@
 # LeadGen + lender lead engine in one container.
-# Needs a MongoDB (MONGO_URI) and, for lender leads, the Lead Finder DB (LEADFINDER_DB_URL / LEADFINDER_DB_SECRET_KEY).
+# Needs the Lead Finder DB (LEADFINDER_DB_URL / LEADFINDER_DB_SECRET_KEY, tables from sql/001-004). No MongoDB.
 # All settings come from environment variables (see server/.env.example); nothing secret is baked into the image.
 FROM node:22-bookworm-slim
 
 ENV NODE_ENV=production \
-    PORT=5050 \
+    PORT=3000 \
     HOST=0.0.0.0 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
@@ -34,7 +34,7 @@ RUN cd server && node scripts/setup-search.js
 RUN mkdir -p /app/runs /app/server/cache /app/server/data
 VOLUME ["/app/runs", "/app/server/cache"]
 
-EXPOSE 5050
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||5050)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 WORKDIR /app/server
 CMD ["node", "src/index.js"]

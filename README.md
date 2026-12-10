@@ -78,26 +78,17 @@ LinkedIn is never opened. The system reads public **search-engine results** for 
   time (stored AES-256-GCM encrypted with `ENCRYPTION_KEY`) and reset it.
 - **Workspaces** at `/workspaces/:uuid/{new,searches,searches/:id,users}`; API under `/api/workspaces/:uuid/...`.
   Workspace admins add users on the Users page. Every API call checks the token belongs to that workspace.
-- **Daily quota**: each saved lead takes one from the workspace's quota (atomic in MongoDB); searches stop when it runs
+- **Daily quota**: each saved lead takes one from the workspace's quota (atomic, Postgres function `lg_consume_quota`); searches stop when it runs
   out; resets at midnight `QUOTA_TIME_ZONE` (Europe/Berlin).
 - One search runs at a time server-wide; others queue.
 
-Local development: `npm run dev:mongo` (MongoDB on 127.0.0.1:27019, no Docker needed), then `npm start` in `server/`.
+Local development: set `LEADFINDER_DB_URL` + `LEADFINDER_DB_SECRET_KEY` in `server/.env`, then `npm start` in `server/`.
 
-## Production (VPS)
+## Production
 
-Live at https://leadgen.109.123.251.161.sslip.io. Everything LeadGen owns on the shared server:
-
-| Piece | Where |
-|---|---|
-| Code + settings | `/root/leadgen` (`server/.env`, chmod 600) |
-| App | PM2 process `leadgen` on `127.0.0.1:5200` (search helper `127.0.0.1:5201`) |
-| Database | Docker container `leadgen-mongo` on `127.0.0.1:27019`, volume `leadgen-mongo-data`, 768 MB cap |
-| Web | nginx site `leadgen` + Let's Encrypt certificate |
-| Backups | `/root/leadgen-backup.sh`, nightly 04:10 to `/root/leadgen-backups` (14 days) |
-
-Update: rebuild `client/`, upload the bundle to `/root/leadgen`, run `deploy/install.sh` (re-runnable), which restarts
-only `leadgen`. Never use `pm2 restart all`. Outbound port 25 is blocked on this VPS, so `SMTP_VERIFY=false` there.
+AiroBase app "Lead Gen", built from `main` with the `Dockerfile`: https://lead-gen.apps.airosofts.com (port 3000).
+Its settings are AiroBase environment variables (see `server/.env.example`); nothing secret is in the repo.
+Outbound port 25 is usually blocked on hosts, so set `SMTP_VERIFY=false` there.
 
 ## Configuration
 
@@ -109,9 +100,13 @@ Copy `server/.env.example` to `server/.env`. Every key is optional.
 
 ## Data
 
-- MongoDB (`MONGO_URI`): workspaces, users, logins, searches, search leads, daily quota.
-- Lead Finder DB (`LEADFINDER_DB_URL` + `LEADFINDER_DB_SECRET_KEY`, Postgres behind a PostgREST API): every lender
-  lead, one row per lender per workspace, with its full research record, its CSV row and the sales status and notes.
+- One database, the Lead Finder DB (`LEADFINDER_DB_URL` + `LEADFINDER_DB_SECRET_KEY`, Postgres behind a PostgREST API),
+  required:
+  - `workspaces`, `app_admins`, `app_users`, `app_jobs`, `app_search_leads`, `app_usage`: workspaces, logins, searches,
+    search leads, daily quota (`server/src/pgstore.js` maps the app's collections onto these tables);
+  - `lender_leads`, `lender_lead_runs`: every lender lead, one row per lender per workspace, with its full research
+    record, its CSV row and the sales status and notes.
+- There is no MongoDB.
 - Lender run files: `runs/<workspace uuid>/<date>-<name>/` (state.json, leads.csv, leads.json, report.md, grok-job.txt).
 
 Tests: `cd server && npm test` (the tests never load `server/.env`, so they can't reach real services).
@@ -138,6 +133,8 @@ In the Lead Finder project's SQL editor run, in order:
 
 1. `sql/001_lead_finder.sql` (tables `lender_leads`, `lender_lead_runs`)
 2. `sql/002_workspaces.sql` (adds the workspace to every row; rows loaded before it get workspace `''`)
+3. `sql/003_workspaces_table.sql` (table `workspaces`)
+4. `sql/004_app_tables.sql` (logins, searches, search leads, daily quota; the server will not start without them)
 
 ### Grok bot
 
@@ -148,7 +145,7 @@ to `grok-job.txt` instead and the answer can be pasted on the run.
 ## First workspace from the environment
 
 Set `SEED_WORKSPACE_UUID`, `SEED_WORKSPACE_NAME`, `SEED_WORKSPACE_DAILY_QUOTA` (0 = no limit), `SEED_WORKSPACE_EMAIL` and
-`SEED_WORKSPACE_PASSWORD` and the server creates that workspace and its owner login on start, once. Leads already in
+`SEED_WORKSPACE_PASSWORD` and the server creates that workspace and its owner login on start (and adds the owner login if the workspace exists without it). Leads already in
 the Lead Finder DB under that uuid show up in it right away.
 
 Or add one workspace by hand on the server (touches nothing else): `cd server && node scripts/add-workspace.js --uuid <uuid> --name <name> --quota 0 --email <email> --password <password>`.
@@ -158,9 +155,9 @@ A daily lead quota of 0 means no limit (admin portal: "No limit" checkbox).
 ## Deploy with Docker
 
 `Dockerfile` builds the client, installs Chromium and the free search helper, and starts the server on `$PORT`
-(default 5050, health check `/api/health`). Set the variables from `server/.env.example` in the host's environment
-(nothing secret is in the image). Keep `/app/runs` and `/app/server/cache` on volumes. MongoDB is not in the image:
-point `MONGO_URI` at one. The Dockerfile was written without a local Docker to test it on; check the first build log.
+(3000 in the image, health check `/api/health`). Set the variables from `server/.env.example` in the host's environment
+(nothing secret is in the image). Keep `/app/runs` and `/app/server/cache` on volumes. The only database is the Lead
+Finder DB (run `sql/001`-`004` first). The Dockerfile was written without a local Docker to test it on; check the first build log.
 
 ## Notes
 

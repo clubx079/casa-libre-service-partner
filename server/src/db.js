@@ -1,44 +1,36 @@
-import { MongoClient } from 'mongodb';
 import { config } from './config.js';
+import { createPgStore } from './pgstore.js';
 
-// MongoDB data layer. Collections:
-//   admins      super admins of the admin portal
-//   workspaces  tenants: { uuid, name, dailyQuota }
-//   users       workspace logins: { workspaceUuid, email, passwordHash, role: owner|member, passwordEnc? }
-//   jobs        searches, always scoped by workspaceUuid
-//   leads       results, always scoped by workspaceUuid + jobId
-//   usage       leads saved per workspace per day (quota): { workspaceUuid, day, leads }
+// Data layer: Postgres (the Lead Finder DB) through its PostgREST API, see src/pgstore.js and sql/004_app_tables.sql.
+// Collections (tables):
+//   admins      super admins of the admin portal              (app_admins)
+//   workspaces  tenants: { uuid, name, dailyQuota }            (workspaces)
+//   users       workspace logins: { workspaceUuid, email, passwordHash, role: owner|member, passwordEnc? } (app_users)
+//   jobs        searches, always scoped by workspaceUuid        (app_jobs)
+//   leads       results, always scoped by workspaceUuid + jobId (app_search_leads)
+//   usage       leads saved per workspace per day (quota)       (app_usage)
 
-let client = null;
-let db = null;
+let pg = null;
 
-export async function connect(uri = config.mongoUri) {
-  if (db) return db;
-  client = new MongoClient(uri, { maxPoolSize: 20 });
-  await client.connect();
-  db = client.db();
-  await Promise.all([
-    db.collection('admins').createIndex({ email: 1 }, { unique: true }),
-    db.collection('workspaces').createIndex({ uuid: 1 }, { unique: true }),
-    db.collection('users').createIndex({ email: 1 }, { unique: true }),
-    db.collection('users').createIndex({ workspaceUuid: 1 }),
-    db.collection('jobs').createIndex({ id: 1 }, { unique: true }),
-    db.collection('jobs').createIndex({ workspaceUuid: 1, createdAt: -1 }),
-    db.collection('leads').createIndex({ workspaceUuid: 1, jobId: 1, seq: 1 }),
-    db.collection('usage').createIndex({ workspaceUuid: 1, day: 1 }, { unique: true }),
-  ]);
-  return db;
+/** Connect to the Lead Finder DB (LEADFINDER_DB_URL + LEADFINDER_DB_SECRET_KEY). Tests pass their own url/key/fetchImpl. */
+export async function connect({ url = process.env.LEADFINDER_DB_URL, key = process.env.LEADFINDER_DB_SECRET_KEY, fetchImpl } = {}) {
+  if (pg) return pg;
+  url = String(url || '').trim();
+  key = String(key || '').trim();
+  if (!url || !key) throw new Error('No database: set LEADFINDER_DB_URL and LEADFINDER_DB_SECRET_KEY');
+  const store = createPgStore({ url, key, ...(fetchImpl ? { fetchImpl } : {}) });
+  await store.check();
+  pg = store;
+  return pg;
 }
 
 export async function disconnect() {
-  await client?.close();
-  client = null;
-  db = null;
+  pg = null;
 }
 
 export const col = (name) => {
-  if (!db) throw new Error('Database not connected');
-  return db.collection(name);
+  if (!pg) throw new Error('Database not connected');
+  return pg.collection(name);
 };
 
 const strip = ({ _id, ...rest } = {}) => rest;
@@ -97,19 +89,8 @@ export const usageRepo = {
     const row = await col('usage').findOne({ workspaceUuid, day: dayKey() });
     return row?.leads || 0;
   },
-  /** Atomically take one lead from today's quota. Returns false when the quota is used up. */
+  /** Atomically take one lead from today's quota. Returns false when the quota is used up (0 = no limit). */
   async consume(workspaceUuid, quota) {
-    const day = dayKey();
-    if (!quota) { // 0 = no limit: still counted for the stats
-      await col('usage').updateOne({ workspaceUuid, day }, { $inc: { leads: 1 } }, { upsert: true });
-      return true;
-    }
-    await col('usage').updateOne({ workspaceUuid, day }, { $setOnInsert: { leads: 0 } }, { upsert: true });
-    const r = await col('usage').findOneAndUpdate(
-      { workspaceUuid, day, leads: { $lt: quota } },
-      { $inc: { leads: 1 } },
-      { returnDocument: 'after' },
-    );
-    return Boolean(r);
+    return pg.consumeQuota(workspaceUuid, dayKey(), quota);
   },
 };

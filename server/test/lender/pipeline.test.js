@@ -131,7 +131,7 @@ describe('pipeline helpers', () => {
 describe('lender job API (job type "lender")', () => {
   it('validates, queues, reports status and serves the files of a run', async () => {
     const request = (await import('supertest')).default;
-    const { MongoMemoryServer } = await import('mongodb-memory-server');
+    const { createFakePostgrest } = await import('../helpers/fakePostgrest.js');
     const { config } = await import('../../src/config.js');
     const { connect, disconnect } = await import('../../src/db.js');
     const { createApp, seedAdmin } = await import('../../src/app.js');
@@ -143,10 +143,9 @@ describe('lender job API (job type "lender")', () => {
     expect(lenderJobInput({ name: 'x' }).error).toMatch(/state/);
     expect(lenderJobInput({ name: 'Friday Run!', states: 'fl, tx', limit: 5000 }).value).toMatchObject({ name: 'friday-run', states: ['FL', 'TX'], limit: 1000, grokMode: 'auto' });
 
-    const mongo = await MongoMemoryServer.create();
     try {
       Object.assign(config, { jwtSecret: 'test-secret', encryptionKey: 'b'.repeat(64), adminEmail: 'a@x.com', adminPassword: 'admin-pass-123' });
-      await connect(mongo.getUri('leadgen-lender-test'));
+      await connect({ url: 'https://x.app.example.test', key: 'sk_test', fetchImpl: createFakePostgrest('app.example.test').fetchImpl });
       await seedAdmin();
       const app = createApp();
       const admin = (await request(app).post('/api/auth/login').send({ kind: 'admin', email: 'a@x.com', password: 'admin-pass-123' })).body.token;
@@ -193,7 +192,6 @@ describe('lender job API (job type "lender")', () => {
       expect((await request(app).get(`${base}/nope`).set(auth)).status).toBe(404);
     } finally {
       await disconnect();
-      await mongo.stop();
     }
   }, 120000);
 });

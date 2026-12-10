@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Add ONE workspace (and its owner login) to the MongoDB in MONGO_URI. Nothing else is read or changed; if a
+// Add ONE workspace (and its owner login) to the Lead Finder DB (LEADFINDER_DB_URL / LEADFINDER_DB_SECRET_KEY). Nothing else is read or changed; if a
 // workspace with that uuid already exists it is left as it is.
 //
 //   node scripts/add-workspace.js --uuid <uuid> --name "Airosofts" --quota 0 --email admin@example.com --password '...'
@@ -25,7 +25,7 @@ if (!config.encryptionKey) { console.error('ENCRYPTION_KEY is missing (use the s
 try {
   await connect();
   const r = await seedWorkspace(env);
-  console.log(r?.created ? `added workspace ${r.uuid}` : r ? `workspace ${r.uuid} already exists: nothing changed` : 'nothing done');
+  console.log(r ? `workspace ${r.uuid}: ${r.created ? 'added' : 'already there'}; owner login ${r.ownerAdded ? 'added' : 'unchanged'}` : 'nothing done');
 } catch (e) {
   console.error(String(e.message || e));
   process.exitCode = 1;

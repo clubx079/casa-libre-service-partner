@@ -10,12 +10,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== '' && v != null ? Number(v) : d);
 
 export const config = {
-  port: int(process.env.PORT, 5050),
+  port: int(process.env.PORT, 3000),
   host: process.env.HOST || '0.0.0.0',
   dataDir: process.env.DATA_DIR || path.join(root, 'data'),
 
-  // Database and auth
-  mongoUri: process.env.MONGO_URI || 'mongodb://127.0.0.1:27019/leadgen',
+  // Auth (the database is the Lead Finder DB: LEADFINDER_DB_URL / LEADFINDER_DB_SECRET_KEY)
   jwtSecret: process.env.JWT_SECRET || '',
   encryptionKey: process.env.ENCRYPTION_KEY || '', // 64 hex chars (32 bytes) for AES-256-GCM
   adminEmail: process.env.ADMIN_EMAIL || '',

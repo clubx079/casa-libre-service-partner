@@ -35,24 +35,34 @@ export async function seedWorkspace(env = process.env) {
   const uuid = String(env.SEED_WORKSPACE_UUID || '').trim().toLowerCase();
   if (!uuid) return null;
   if (!/^[0-9a-f-]{36}$/.test(uuid)) { console.warn('SEED_WORKSPACE_UUID must be a uuid'); return null; }
-  if (await col('workspaces').findOne({ uuid })) return { uuid, created: false };
   const name = String(env.SEED_WORKSPACE_NAME || 'Workspace').trim().slice(0, 80);
-  const dailyQuota = quotaClamp(env.SEED_WORKSPACE_DAILY_QUOTA ?? config.defaultDailyQuota) ?? config.defaultDailyQuota;
   const email = normalizeEmail(env.SEED_WORKSPACE_EMAIL);
   const password = String(env.SEED_WORKSPACE_PASSWORD || '');
   const now = new Date().toISOString();
-  await col('workspaces').insertOne({ uuid, name, dailyQuota, createdAt: now, updatedAt: now });
+  let created = false;
+  let ws = await col('workspaces').findOne({ uuid });
+  if (!ws) {
+    const dailyQuota = quotaClamp(env.SEED_WORKSPACE_DAILY_QUOTA ?? config.defaultDailyQuota) ?? config.defaultDailyQuota;
+    await col('workspaces').insertOne({ uuid, name, dailyQuota, createdAt: now, updatedAt: now });
+    ws = { uuid, name };
+    created = true;
+    console.log(`Created workspace "${name}" (${uuid})`);
+  }
+  // The owner login is added when missing (also for a workspace that already exists); existing users are never changed.
+  let ownerAdded = false;
   if (email && password.length >= 8) {
-    if (await col('users').findOne({ email })) console.warn(`seed workspace: a user ${email} already exists; no owner login added`);
+    const existing = await col('users').findOne({ email });
+    if (existing) { if (existing.workspaceUuid !== uuid) console.warn(`seed workspace: ${email} already belongs to another workspace; no owner login added`); }
     else {
       await col('users').insertOne({
-        id: crypto.randomUUID(), workspaceUuid: uuid, email, name: `${name} admin`, role: 'owner', generated: true,
+        id: crypto.randomUUID(), workspaceUuid: uuid, email, name: `${ws.name || name} admin`, role: 'owner', generated: true,
         passwordHash: await hashPassword(password), passwordEnc: encrypt(password), createdAt: now,
       });
+      ownerAdded = true;
+      console.log(`Added owner login ${email} to workspace ${uuid}`);
     }
-  } else console.warn('seed workspace: SEED_WORKSPACE_EMAIL / SEED_WORKSPACE_PASSWORD (8+ characters) missing; no owner login added');
-  console.log(`Created workspace "${name}" (${uuid})`);
-  return { uuid, created: true };
+  } else if (created) console.warn('seed workspace: SEED_WORKSPACE_EMAIL / SEED_WORKSPACE_PASSWORD (8+ characters) missing; no owner login added');
+  return { uuid, created, ownerAdded };
 }
 
 /** Create the super admin from ADMIN_EMAIL / ADMIN_PASSWORD (the env is the source of truth). */
@@ -203,7 +213,7 @@ export function createApp() {
       if (q == null) return res.status(400).json({ error: QUOTA_ERROR });
       set.dailyQuota = q;
     }
-    const r = await col('workspaces').findOneAndUpdate({ uuid: req.params.uuid }, { $set: set }, { returnDocument: 'after' });
+    const r = await col('workspaces').findOneAndUpdate({ uuid: req.params.uuid }, { $set: set });
     if (!r) return res.status(404).json({ error: 'Workspace not found' });
     res.json(await workspaceSummary(r, { withCredentials: true }));
   }));
