@@ -101,3 +101,29 @@ describe('view helpers', () => {
     expect(line).toBe("Al,'=cmd(),-22,Meeting booked,hi,");
   });
 });
+
+describe('owner email shown only when real', async () => {
+  const { toLeadRow } = await import('../../src/lender/leadDb.js');
+  const { realOwnerEmail, dialerFields } = await import('../../src/lender/export.js');
+  const base = (email) => ({ id: 'x.com', company: 'X', domain: 'x.com', decisionMaker: { name: 'Al Lane', title: 'CEO' }, contacts: { owner: { email }, business: { emails: [{ value: 'hello@x.com', status: 'catch_all', source: 'website', url: 'https://x.com/contact' }], phones: [] } } });
+  it('drops old pattern guesses (catch_all / guess) from the row, the record and the CSV', () => {
+    for (const email of [{ value: 'al@x.com', status: 'catch_all', source: 'pattern-guess', url: null }, { value: 'al@x.com', status: 'guess', source: 'pattern-guess', url: null }]) {
+      const l = base(email);
+      expect(realOwnerEmail(l)).toBeNull();
+      const row = toLeadRow(l);
+      expect(row.owner_email).toBeNull();
+      expect(row.data.contacts.owner.email).toBeNull();
+      expect(row.email).toBe('hello@x.com');
+      expect(JSON.stringify(row)).not.toContain('al@x.com');
+      expect(l.contacts.owner.email.value).toBe('al@x.com'); // the run state itself is not changed
+    }
+  });
+  it('keeps published (with a page) and mailbox-confirmed addresses', () => {
+    const pub = base({ value: 'al@x.com', status: 'unknown', source: 'published_web', url: 'https://press.com/a' });
+    expect(toLeadRow(pub).owner_email).toBe('al@x.com');
+    expect(dialerFields(pub)).toMatchObject({ email: 'al@x.com', emailIsOwner: true });
+    expect(realOwnerEmail(base({ value: 'al@x.com', status: 'unknown', source: 'published', url: null }))).toBeNull();
+    expect(toLeadRow(base({ value: 'al@x.com', status: 'verified', source: 'pattern+smtp', url: null })).owner_email).toBe('al@x.com');
+    expect(toLeadRow(base({ value: 'al@x.com', status: 'invalid', source: 'published', url: 'u' })).owner_email).toBeNull();
+  });
+});

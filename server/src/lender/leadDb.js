@@ -5,7 +5,7 @@
 // Grok merge, syncRun() copies the run's lenders here. A sync never sends the sales_* columns, so status and
 // notes survive re-syncs. Credentials: LEADFINDER_DB_URL + LEADFINDER_DB_SECRET_KEY (server-side only).
 import path from 'node:path';
-import { loadState, rankLenders, dialerFields, CSV_COLUMNS } from './export.js';
+import { loadState, rankLenders, dialerFields, CSV_COLUMNS, realOwnerEmail, withoutGuesses } from './export.js';
 import { researchCompleteness } from './research.js';
 import { LIST_COLUMNS, validStatus } from './leadView.js';
 
@@ -34,6 +34,7 @@ export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null,
   const csv = {};
   for (const [h, f] of CSV_COLUMNS) { const v = f(l, d); if (v != null && v !== '') csv[h] = v; }
   const ownerPhone = l.contacts?.owner?.phone;
+  const ownerEmail = realOwnerEmail(l);
   const research = l.research || researchCompleteness(l);
   return {
     workspace_uuid: workspaceUuid,
@@ -52,8 +53,8 @@ export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null,
     owner_name: l.decisionMaker?.name || null,
     owner_title: l.decisionMaker?.title || null,
     owner_confirmed: l.decisionMaker ? Boolean(l.decisionMaker.confirmed) : null,
-    owner_email: l.contacts?.owner?.email?.value || null,
-    owner_email_status: l.contacts?.owner?.email?.status || null,
+    owner_email: ownerEmail?.value || null,
+    owner_email_status: ownerEmail?.status || null,
     owner_phone: ownerPhone ? ownerPhone.e164 || ownerPhone.value : null,
     owner_linkedin: l.linkedin?.owner?.url || null,
     phone: d.phone || null,
@@ -70,7 +71,7 @@ export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null,
     loans_90d: int(l.activity?.last90),
     why_fit: l.score?.whyFit || null,
     research_score: int(research?.score),
-    data: { ...l, research },
+    data: { ...withoutGuesses(l), research },
     csv,
     updated_at: now,
   };

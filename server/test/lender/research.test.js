@@ -156,9 +156,9 @@ describe('owner email: published addresses and honest labels', () => {
     const w = ownerEmailCandidates({ dm, people: [dm], domain: 'matchpointlending.com', emails: [{ value: 'michael@matchpointlending.com', url: 'https://press/x', kind: 'web' }] });
     expect(decideOwnerEmail(w, { 'michael@matchpointlending.com': 'catch_all' }, 'smtp').email).toEqual({ value: 'michael@matchpointlending.com', status: 'catch_all', source: 'published_web', url: 'https://press/x' });
   });
-  it('catch-all: never shows a pattern the server itself rejected', () => {
+  it('catch-all: never shows a pattern at all', () => {
     const r = decideOwnerEmail({ published: null, format: null, candidates: ['a@x.com', 'b@x.com'] }, { 'a@x.com': 'invalid', 'b@x.com': 'catch_all' }, 'millionverifier');
-    expect(r.email).toMatchObject({ value: 'b@x.com', status: 'catch_all', source: 'pattern-guess' });
+    expect(r.email).toBeNull();
   });
 });
 

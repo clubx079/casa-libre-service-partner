@@ -71,7 +71,7 @@ function LeadDetail({ api, id, onSaved }) {
   const l = lead.data || {}
   const s = l.signals || {}; const c = l.contacts || {}; const o = l.decisionMaker
   const ads = s.googleAds || {}; const g = s.gbp; const t = s.traffic || {}; const site = s.site || {}; const tags = s.tags || {}
-  const oe = c.owner?.email; const op = c.owner?.phone; const act = l.activity; const rs = l.research || {}
+  const oe0 = c.owner?.email; const oe = oe0 && oe0.status !== 'invalid' && (oe0.status === 'verified' || (/^(published|grok_published)/.test(oe0.source || '') && oe0.url)) ? oe0 : null; // never show guesses const op = c.owner?.phone; const act = l.activity; const rs = l.research || {}
 
   return (
     <div>
@@ -129,7 +129,7 @@ function LeadDetail({ api, id, onSaved }) {
 
       <Section title="Contacts">
         <KV rows={[
-          ['Owner email', oe ? <span key="oe">{oe.value} <Badge tone={EMAIL_TONE[oe.status] || 'neutral'}>{nice(oe.status)}</Badge> <span className="text-muted">{nice(oe.source)}</span></span> : null],
+          ['Owner email', oe ? <span key="oe">{oe.value} <Badge tone={EMAIL_TONE[oe.status] || 'neutral'}>{nice(oe.status)}</Badge> <span className="text-muted">{oe.status === 'verified' && !oe.url ? 'mailbox confirmed' : nice(oe.source)}</span> {oe.url && <A href={oe.url}>[link]</A>}</span> : null],
           ['Owner phone', op ? <span key="op">{op.e164 || op.value} {op.confidence && <Badge tone={op.confidence === 'confirmed' ? 'ok' : 'warn'}>{op.confidence}</Badge>} <span className="text-muted">{nice(op.source)}</span> {op.url && <A href={op.url}>[link]</A>}</span> : null],
           ['Business phones', (c.business?.phones || []).length ? <div key="bp">{c.business.phones.map((p, i) => <div key={i}>{p.value} <A href={p.url}>[link]</A></div>)}</div> : null],
           ['Business emails', (c.business?.emails || []).length ? <div key="be">{c.business.emails.map((e, i) => <div key={i}>{e.value} <Badge tone={EMAIL_TONE[e.status] || 'neutral'}>{nice(e.status || 'seen')}</Badge> <A href={e.url}>[link]</A></div>)}</div> : null],

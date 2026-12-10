@@ -99,18 +99,38 @@ const phoneText = (p) => (p ? p.e164 || p.value : null);
 const srcUrls = (list) => (list || []).map((s) => s?.url).filter(Boolean).join(' | ');
 const yn = (v) => (v === true ? 'yes' : v === false ? 'no' : '');
 
+const PUBLISHED_SOURCE = /^(published|grok_published)/;
+/**
+ * The owner's email only when it is REAL: published on a page we can link to, or a mailbox the mail server
+ * confirmed (status verified). Pattern guesses and catch-all patterns (also in older runs) are never returned.
+ */
+export function realOwnerEmail(l) {
+  const e = l?.contacts?.owner?.email;
+  if (!e?.value || e.status === 'invalid') return null;
+  if (e.status === 'verified') return e;
+  if (PUBLISHED_SOURCE.test(e.source || '') && e.url) return e;
+  return null;
+}
+
+/** The lender record with unconfirmed owner emails removed (what we store and show). */
+export function withoutGuesses(l) {
+  const owner = l?.contacts?.owner;
+  if (!owner?.email || realOwnerEmail(l)) return l;
+  return { ...l, contacts: { ...l.contacts, owner: { ...owner, email: null } } };
+}
+
 export function dialerFields(l) {
   const dm = l.decisionMaker;
   const ownerPhone = l.contacts?.owner?.phone?.confidence === 'likely' ? null : l.contacts?.owner?.phone;
-  const ownerEmail = l.contacts?.owner?.email;
+  const ownerEmail = realOwnerEmail(l);
   const biz = bestBusinessEmail(l);
   return {
     firstName: dm?.firstName || (dm?.name ? dm.name.split(/\s+/)[0] : null),
     lastName: dm?.lastName || (dm?.name && dm.name.trim().includes(' ') ? dm.name.trim().split(/\s+/).pop() : null),
     phone: phoneText(ownerPhone) || phoneText(bestBusinessPhone(l)),
     phoneIsOwner: Boolean(phoneText(ownerPhone)),
-    email: ownerEmail?.status === 'verified' ? ownerEmail.value : biz?.value || null,
-    emailIsOwner: ownerEmail?.status === 'verified',
+    email: ownerEmail ? ownerEmail.value : biz?.value || null,
+    emailIsOwner: Boolean(ownerEmail),
     company: l.company,
     title: dm?.title || null,
   };
@@ -151,9 +171,9 @@ export const CSV_COLUMNS = [
   ['Research %', (l) => l.research?.score ?? researchCompleteness(l).score],
   ['Research Missing', (l) => (l.research?.missing || researchCompleteness(l).missing).join('; ')],
   ['Owner Sources', (l) => ownerFamilies(l).join('+')],
-  ['Owner Email', (l) => l.contacts?.owner?.email?.value],
-  ['Owner Email Status', (l) => l.contacts?.owner?.email?.status],
-  ['Owner Email Source', (l) => [l.contacts?.owner?.email?.source, l.contacts?.owner?.email?.url].filter(Boolean).join(' ')],
+  ['Owner Email', (l) => realOwnerEmail(l)?.value],
+  ['Owner Email Status', (l) => realOwnerEmail(l)?.status],
+  ['Owner Email Source', (l) => { const e = realOwnerEmail(l); return e ? [e.source, e.url].filter(Boolean).join(' ') : null; }],
   ['Owner Email (published, unverified)', (l) => { const e = l.contacts?.owner?.email; return e && /^(published|grok_published)/.test(e.source || '') && e.status !== 'invalid' && e.status !== 'verified' ? e.value : null; }],
   ['Owner Phone', (l) => phoneText(l.contacts?.owner?.phone)],
   ['Owner Phone Confidence', (l) => l.contacts?.owner?.phone?.confidence],
@@ -232,7 +252,7 @@ export const COVERAGE_FIELDS = [
   ['Activity (loan count)', (l) => l.activity?.loans != null],
   ['Decision maker', (l) => Boolean(l.decisionMaker)],
   ['Decision maker confirmed (2 sources)', (l) => Boolean(l.decisionMaker?.confirmed)],
-  ['Owner email (any status)', (l) => Boolean(l.contacts?.owner?.email)],
+  ['Owner email (real: published or verified)', (l) => Boolean(realOwnerEmail(l))],
   ['Owner email verified', (l) => l.contacts?.owner?.email?.status === 'verified'],
   ['Owner phone', (l) => Boolean(l.contacts?.owner?.phone)],
   ['Business phone', (l) => (l.contacts?.business?.phones || []).length > 0],
@@ -290,7 +310,7 @@ export function buildReport(state, { evalResult } = {}) {
 
   const statuses = {};
   for (const l of active) { const s = l.contacts?.owner?.email?.status; if (s) statuses[s] = (statuses[s] || 0) + 1; }
-  lines.push('Owner email statuses: ' + (Object.entries(statuses).map(([k, n]) => `${k} ${n}`).join(', ') || 'none') + '. Only `verified` owner emails go in the Email column.', '');
+  lines.push('Owner email statuses: ' + (Object.entries(statuses).map(([k, n]) => `${k} ${n}`).join(', ') || 'none') + '. Only real owner emails (published on a page, or a confirmed mailbox) are shown; guesses never.', '');
 
   if (state.grok?.batches?.length) {
     lines.push('## Grok bot', '');
@@ -324,7 +344,7 @@ export function writeOutputs(runDir, state, { gold } = {}) {
   const files = { csv: path.join(runDir, 'leads.csv'), json: path.join(runDir, 'leads.json'), report: path.join(runDir, 'report.md') };
   writeFileAtomic(files.csv, '\uFEFF' + toLenderCsv(state.lenders || []));
   const sorted = [...(state.lenders || [])].sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9));
-  writeJson(files.json, sorted);
+  writeJson(files.json, sorted.map(withoutGuesses));
   writeFileAtomic(files.report, buildReport({ ...state, runDir }, { evalResult }));
   return files;
 }

@@ -27,21 +27,15 @@ export function decideOwnerEmail({ published, format, candidates }, statuses, me
     const src = published.kind === 'web' ? 'published_web' : published.kind === 'grok' ? 'grok_published' : 'published';
     return { email: { value: published.value, status, source: src, url: published.url }, note: method ? null : 'owner email published but not verifiable from here' };
   }
-  const source = format ? 'company-format' : 'pattern-guess';
+  // Only REAL addresses: published on a page (above) or a mailbox the mail server confirmed exists.
+  // Never a pattern guess, and never a pattern on a catch-all domain (the server accepts any address there).
+  const source = format ? 'company-format' : 'pattern';
   const verified = candidates.find((e) => statuses[e] === 'verified');
   if (verified) return { email: { value: verified, status: 'verified', source: `${source}+${method}`, url: null }, note: null };
-  if (candidates.some((e) => statuses[e] === 'catch_all')) {
-    // Show the most likely pattern that was not itself rejected.
-    const pick = candidates.find((e) => statuses[e] !== 'invalid') || candidates[0];
-    return { email: { value: pick, status: 'catch_all', source, url: null }, note: 'domain accepts any address (catch-all): owner email is a guess' };
-  }
+  if (candidates.some((e) => statuses[e] === 'catch_all')) return { email: null, note: 'no published owner email; domain accepts any address (catch-all), so no address can be confirmed' };
   const checked = candidates.filter((e) => statuses[e] && statuses[e] !== 'unknown');
-  if (checked.length && checked.every((e) => statuses[e] === 'invalid')) {
-    const left = candidates.find((e) => statuses[e] === 'unknown' || !statuses[e]);
-    if (!left) return { email: null, note: `no mailbox found for the owner (${checked.length} patterns rejected)` };
-    return { email: { value: left, status: 'guess', source, url: null }, note: `${checked.length} pattern(s) rejected; remaining one unchecked` };
-  }
-  return { email: { value: candidates[0], status: 'guess', source, url: null }, note: null };
+  if (checked.length && checked.every((e) => statuses[e] === 'invalid')) return { email: null, note: `no mailbox found for the owner (${checked.length} patterns rejected)` };
+  return { email: null, note: 'no published owner email and no mailbox check possible' };
 }
 
 /**

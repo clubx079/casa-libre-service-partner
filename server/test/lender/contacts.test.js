@@ -48,17 +48,21 @@ describe('owner email candidates', () => {
   });
 });
 
-describe('owner email status (never a guess presented as found)', () => {
+describe('owner email: only real addresses, never a guess', () => {
   const guess = { published: null, format: null, candidates: ['john@acme.com', 'john.smith@acme.com'] };
-  it('unchecked pattern -> guess', () => {
-    expect(decideOwnerEmail(guess, {}, null).email).toEqual({ value: 'john@acme.com', status: 'guess', source: 'pattern-guess', url: null });
+  it('unchecked pattern -> no email', () => {
+    const r = decideOwnerEmail(guess, {}, null);
+    expect(r.email).toBeNull();
+    expect(r.note).toMatch(/no published owner email/);
   });
   it('verified pattern -> verified with the address that passed', () => {
     expect(decideOwnerEmail(guess, { 'john@acme.com': 'invalid', 'john.smith@acme.com': 'verified' }, 'smtp').email)
-      .toEqual(expect.objectContaining({ value: 'john.smith@acme.com', status: 'verified', source: 'pattern-guess+smtp' }));
+      .toEqual(expect.objectContaining({ value: 'john.smith@acme.com', status: 'verified', source: 'pattern+smtp' }));
   });
-  it('catch-all domain -> catch_all', () => {
-    expect(decideOwnerEmail(guess, { 'john@acme.com': 'catch_all' }, 'millionverifier').email.status).toBe('catch_all');
+  it('catch-all domain -> no email (any address is accepted there, nothing is confirmed)', () => {
+    const r = decideOwnerEmail(guess, { 'john@acme.com': 'catch_all' }, 'millionverifier');
+    expect(r.email).toBeNull();
+    expect(r.note).toMatch(/catch-all/);
   });
   it('all rejected -> no email', () => {
     const r = decideOwnerEmail(guess, { 'john@acme.com': 'invalid', 'john.smith@acme.com': 'invalid' }, 'smtp');
@@ -161,19 +165,19 @@ describe('findContacts (offline, real fixtures)', () => {
     people: [{ name: 'Alexis Agopian', title: 'Authorized Member', sources: [] }],
   });
 
-  it('catch-all domain: owner email stays a labelled guess', async () => {
+  it('catch-all domain: no owner email (a pattern there is only a guess)', async () => {
     const smtp = async (domain, emails) => Object.fromEntries(emails.map((e) => [e, 'catch_all']));
     const l = await findContacts(lender(), { fetch, smtp, skipSec: true });
-    expect(l.contacts.owner.email).toEqual({ value: 'alexis@gtprivatelending.com', status: 'catch_all', source: 'pattern-guess', url: null });
+    expect(l.contacts.owner.email).toBeNull();
     expect(l.contacts.business.emails).toEqual([expect.objectContaining({ value: 'info@gtprivatelending.com', source: 'website', status: 'catch_all' })]);
     expect(l.socials.instagram).toBe('https://www.instagram.com/gtprivatelending');
     expect(l.stages.contacts).toBeTruthy();
   });
 
-  it('no verification available: status guess, with a note', async () => {
+  it('no verification available: no owner email, with a note', async () => {
     const l = await findContacts(lender(), { fetch, skipSec: true });
-    expect(l.contacts.owner.email.status).toBe('guess');
-    expect(l.notes.join(' ')).toMatch(/not verifiable/);
+    expect(l.contacts.owner.email).toBeNull();
+    expect(l.notes.join(' ')).toMatch(/no published owner email|not verifiable/);
   });
 
   it('a server that rejects the lender\'s own published address is not trusted', async () => {
@@ -181,7 +185,7 @@ describe('findContacts (offline, real fixtures)', () => {
     const smtp = async (domain, emails) => { seen.push(...emails); return Object.fromEntries(emails.map((e) => [e, 'invalid'])); };
     const l = await findContacts(lender(), { fetch, smtp, skipSec: true });
     expect(seen).toContain('info@gtprivatelending.com'); // probed as a control
-    expect(l.contacts.owner.email).toEqual(expect.objectContaining({ value: 'alexis@gtprivatelending.com', status: 'guess' }));
+    expect(l.contacts.owner.email).toBeNull();
     expect(l.contacts.business.emails[0].status).toBe('unknown');
     expect(l.notes.join(' ')).toMatch(/rejected addresses the lender publishes/);
   });
