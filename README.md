@@ -145,6 +145,14 @@ The engine sends A/B lenders to the Grok bot (`GROK_BOT_WEBHOOK_URL` + `GROK_BOT
 address to report to: `LEADGEN_PUBLIC_URL` + `/api/lender/grok-report`. Without a public URL it writes the prompt
 to `grok-job.txt` instead and the answer can be pasted on the run.
 
+## First workspace from the environment
+
+Set `SEED_WORKSPACE_UUID`, `SEED_WORKSPACE_NAME`, `SEED_WORKSPACE_DAILY_QUOTA` (0 = no limit), `SEED_WORKSPACE_EMAIL` and
+`SEED_WORKSPACE_PASSWORD` and the server creates that workspace and its owner login on start, once. Leads already in
+the Lead Finder DB under that uuid show up in it right away.
+
+A daily lead quota of 0 means no limit (admin portal: "No limit" checkbox).
+
 ## Deploy with Docker
 
 `Dockerfile` builds the client, installs Chromium and the free search helper, and starts the server on `$PORT`

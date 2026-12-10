@@ -1,5 +1,8 @@
 export const num = (n) => (n == null ? '—' : Number(n).toLocaleString('en-US'))
 
+// Daily lead quota: 0 = no limit.
+export const quotaText = (q) => (q ? num(q) : 'No limit')
+
 export const pct = (part, whole) => (whole ? `${((part / whole) * 100).toFixed(part === whole || part === 0 ? 0 : 1)}%` : '—')
 
 export const dateTime = (iso) => (iso

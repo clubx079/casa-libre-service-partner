@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button, Card, ErrorBanner, Field, Page, StatTile, inputClass } from '../ui.jsx'
 import { Badge } from '../ui.jsx'
-import { dateTime, num } from '../format.js'
+import { dateTime, num, quotaText } from '../format.js'
 import { navigate } from '../router.js'
 import Credentials from './Credentials.jsx'
 
@@ -47,7 +47,7 @@ export default function AdminWorkspace({ api, uuid, onAuthError }) {
       {error && <ErrorBanner>{error}</ErrorBanner>}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatTile label="Leads today" value={`${num(ws.usedToday)} / ${num(ws.dailyQuota)}`} sub="resets at midnight, Berlin time" />
+        <StatTile label="Leads today" value={`${num(ws.usedToday)} / ${quotaText(ws.dailyQuota)}`} sub="resets at midnight, Berlin time" />
         <StatTile label="Users" value={num(ws.users)} />
         <StatTile label="Searches" value={num(ws.jobs)} />
         <StatTile label="Leads total" value={num(ws.leads)} />
@@ -68,8 +68,11 @@ export default function AdminWorkspace({ api, uuid, onAuthError }) {
               <input required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} className={inputClass} />
             </Field>
             <Field label="Daily lead quota" hint="Searches stop when this many leads are saved in a day.">
-              <input type="number" required min="1" max="100000" value={quota} onChange={(e) => setQuota(e.target.value)} className={inputClass} />
+              <input type="number" required={quota !== '0'} min="1" max="100000" value={quota === '0' ? '' : quota} disabled={quota === '0'} onChange={(e) => setQuota(e.target.value)} className={inputClass} placeholder="No limit" />
             </Field>
+            <label className="flex items-center gap-2 text-[12px] text-body">
+              <input type="checkbox" checked={quota === '0'} onChange={(e) => setQuota(e.target.checked ? '0' : '500')} /> No limit
+            </label>
             <div className="flex items-center gap-3">
               <Button variant="primary" type="submit" loading={saving} disabled={!dirty}>{saving ? 'Saving…' : 'Save changes'}</Button>
               {saved && <span className="text-[12px] text-ok">Saved</span>}

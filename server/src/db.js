@@ -100,6 +100,10 @@ export const usageRepo = {
   /** Atomically take one lead from today's quota. Returns false when the quota is used up. */
   async consume(workspaceUuid, quota) {
     const day = dayKey();
+    if (!quota) { // 0 = no limit: still counted for the stats
+      await col('usage').updateOne({ workspaceUuid, day }, { $inc: { leads: 1 } }, { upsert: true });
+      return true;
+    }
     await col('usage').updateOne({ workspaceUuid, day }, { $setOnInsert: { leads: 0 } }, { upsert: true });
     const r = await col('usage').findOneAndUpdate(
       { workspaceUuid, day, leads: { $lt: quota } },

@@ -69,6 +69,9 @@ describe('client calls', () => {
     const patch = f.calls.find((c) => c.init.method === 'PATCH');
     expect(patch.body).toMatchObject({ sales_status: 'called', sales_updated_by: 'x@y.z' });
     expect(f.calls.find((c) => c.url.includes('id=in.')).url).toContain('id=in.("a.com","b.com")');
+    // Requests without a body (GET, DELETE) send no Content-Type (the gateway rejects an empty JSON body).
+    for (const c of f.calls.filter((x) => x.init.body === undefined)) expect(c.init.headers['Content-Type']).toBeUndefined();
+    expect(patch.init.headers['Content-Type']).toBe('application/json');
   });
   it('rejects unknown statuses and reports missing tables clearly', async () => {
     const db = leadDb({ env: ENV, fetchImpl: fakeFetch().fn });

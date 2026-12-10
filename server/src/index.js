@@ -1,6 +1,6 @@
 import { config } from './config.js';
 import { connect, jobsRepo } from './db.js';
-import { createApp, seedAdmin } from './app.js';
+import { createApp, seedAdmin, seedWorkspace } from './app.js';
 import { closeBrowser } from './browser.js';
 import { probeLlm } from './enrich/people.js';
 import { ensureStarted, stopSearchHelper } from './searchHelper.js';
@@ -14,6 +14,7 @@ if (missing.length) {
 await connect();
 await jobsRepo.markInterrupted();
 await seedAdmin();
+await seedWorkspace();
 probeLlm();
 if (config.freeSearch) ensureStarted().then((ok) => console.log(ok ? 'Free LinkedIn search helper running' : 'Free LinkedIn search helper not installed (run: npm run setup:search)'));
 

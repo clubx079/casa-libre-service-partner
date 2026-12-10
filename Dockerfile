@@ -22,7 +22,7 @@ RUN cd server && npm ci --omit=dev --no-audit --no-fund \
 
 # Client build (served by the server from client/dist)
 COPY client/package.json client/package-lock.json client/
-RUN cd client && npm ci --no-audit --no-fund
+RUN cd client && npm ci --include=dev --no-audit --no-fund
 COPY client client
 COPY server server
 RUN cd client && npm run build && rm -rf node_modules

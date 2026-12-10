@@ -3,7 +3,7 @@ import { Building2, Contact, History, Landmark, LogOut, Menu, Search, Settings2,
 import { adminApi, session, workspaceApi } from './api.js'
 import { interceptLinks, match, navigate, usePath } from './router.js'
 import { ErrorBanner } from './ui.jsx'
-import { num } from './format.js'
+import { num, quotaText } from './format.js'
 import Login from './pages/Login.jsx'
 import NewSearch from './pages/NewSearch.jsx'
 import Searches from './pages/Searches.jsx'
@@ -225,6 +225,13 @@ function WorkspaceArea({ uuid, path }) {
 }
 
 function QuotaMeter({ used, quota }) {
+  if (!quota) {
+    return (
+      <div className="mt-2 flex justify-between text-[11px] text-ink/55" title="This workspace has no daily lead limit.">
+        <span>Leads today</span><span className="font-mono">{num(used)} / {quotaText(quota)}</span>
+      </div>
+    )
+  }
   const pctUsed = Math.min(100, (used / quota) * 100)
   return (
     <div className="mt-2" title="Leads saved today. Resets at midnight, Berlin time.">

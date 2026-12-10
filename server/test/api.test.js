@@ -58,7 +58,7 @@ describe('admin portal', () => {
   it('validates input and updates name and quota', async () => {
     const t = await adminToken();
     expect((await request(app).post('/api/admin/workspaces').set(auth(t)).send({ name: '' })).status).toBe(400);
-    expect((await request(app).post('/api/admin/workspaces').set(auth(t)).send({ name: 'X', dailyQuota: 0 })).status).toBe(400);
+    expect((await request(app).post('/api/admin/workspaces').set(auth(t)).send({ name: 'X', dailyQuota: -1 })).status).toBe(400);
     const { body: ws } = await request(app).post('/api/admin/workspaces').set(auth(t)).send({ name: 'Edit me' });
     expect(ws.dailyQuota).toBe(100);
     const r = await request(app).patch(`/api/admin/workspaces/${ws.uuid}`).set(auth(t)).send({ name: 'Edited', dailyQuota: 42 });

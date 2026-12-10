@@ -47,7 +47,7 @@ export default function NewSearch({ api, base, info: health, jobs, refresh: onCr
   }
 
   const recent = (jobs || []).slice(0, 6)
-  const remaining = health.dailyQuota - health.usedToday
+  const remaining = health.dailyQuota ? health.dailyQuota - health.usedToday : Infinity // 0 = no limit
 
   return (
     <Page title="New search" subtitle="Pick a business type and a place. You get businesses with owners, emails, phones and LinkedIn profiles.">
@@ -129,7 +129,7 @@ export default function NewSearch({ api, base, info: health, jobs, refresh: onCr
               {busy ? 'Starting…' : `Find ${num(Number(target) || 0)} leads`}
             </Button>
             <span className="text-[12px] text-muted">
-              {num(Math.max(remaining, 0))} of {num(health.dailyQuota)} leads left today
+              {health.dailyQuota ? `${num(Math.max(remaining, 0))} of ${num(health.dailyQuota)} leads left today` : 'No daily lead limit'}
               {remaining > 0 && Number(target) > remaining ? ` · this search stops at ${num(remaining)}` : ''} · about 2–3 minutes per 30 leads
             </span>
           </div>

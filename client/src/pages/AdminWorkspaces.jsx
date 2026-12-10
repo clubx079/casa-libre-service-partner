@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Building2, Plus } from 'lucide-react'
 import { Button, Empty, ErrorBanner, Field, Modal, Page, inputClass } from '../ui.jsx'
-import { dateTime, num } from '../format.js'
+import { dateTime, num, quotaText } from '../format.js'
 import Credentials from './Credentials.jsx'
 
 export default function AdminWorkspaces({ api, onAuthError }) {
@@ -51,7 +51,7 @@ export default function AdminWorkspaces({ api, onAuthError }) {
                       {w.credentials ? <Credentials compact email={w.credentials.email} password={w.credentials.password} /> : <span className="text-muted">—</span>}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-xs">
-                      <span className={w.usedToday >= w.dailyQuota ? 'text-bad' : ''}>{num(w.usedToday)}</span> / {num(w.dailyQuota)}
+                      <span className={w.dailyQuota && w.usedToday >= w.dailyQuota ? 'text-bad' : ''}>{num(w.usedToday)}</span> / {quotaText(w.dailyQuota)}
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-xs">{num(w.users)}</td>
                     <td className="px-4 py-3 text-right font-mono text-xs">{num(w.jobs)}</td>
@@ -77,7 +77,7 @@ export default function AdminWorkspaces({ api, onAuthError }) {
           onCreated={(w) => { setCreating(false); setCreated(w); load() }} />
       )}
       {created && (
-        <Modal title="Workspace created" subtitle={`${created.name} · ${num(created.dailyQuota)} leads per day`} onClose={() => setCreated(null)}>
+        <Modal title="Workspace created" subtitle={`${created.name} · ${created.dailyQuota ? `${num(created.dailyQuota)} leads per day` : 'no daily lead limit'}`} onClose={() => setCreated(null)}>
           <p className="mb-3 text-[13px] text-body">Share this login with the workspace. You can see it again any time on the workspace page.</p>
           <div className="rounded-[14px] border border-line bg-bone p-4">
             <Credentials email={created.credentials.email} password={created.credentials.password} />
@@ -95,13 +95,14 @@ export default function AdminWorkspaces({ api, onAuthError }) {
 function CreateWorkspace({ api, onClose, onCreated }) {
   const [name, setName] = useState('')
   const [quota, setQuota] = useState(500)
+  const [unlimited, setUnlimited] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const submit = async (e) => {
     e.preventDefault()
     setBusy(true)
     setError(null)
-    try { onCreated(await api.createWorkspace({ name: name.trim(), dailyQuota: Number(quota) })) } catch (err) { setError(err.message); setBusy(false) }
+    try { onCreated(await api.createWorkspace({ name: name.trim(), dailyQuota: unlimited ? 0 : Number(quota) })) } catch (err) { setError(err.message); setBusy(false) }
   }
   return (
     <Modal title="New workspace" subtitle="A login for it is created automatically." onClose={onClose}>
@@ -110,8 +111,11 @@ function CreateWorkspace({ api, onClose, onCreated }) {
           <input required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="Acme Sales" autoFocus />
         </Field>
         <Field label="Daily lead quota" hint="The most leads this workspace can save per day. Resets at midnight, Berlin time.">
-          <input type="number" required min="1" max="100000" value={quota} onChange={(e) => setQuota(e.target.value)} className={inputClass} />
+          <input type="number" required={!unlimited} disabled={unlimited} min="1" max="100000" value={unlimited ? '' : quota} onChange={(e) => setQuota(e.target.value)} className={inputClass} placeholder="No limit" />
         </Field>
+        <label className="flex items-center gap-2 text-[12px] text-body">
+          <input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} /> No limit
+        </label>
         {error && <p role="alert" className="text-[12.5px] text-[#B0361F]">{error}</p>}
         <div className="flex justify-end gap-2 pt-1">
           <Button type="button" onClick={onClose}>Cancel</Button>

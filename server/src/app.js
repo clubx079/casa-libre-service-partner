@@ -19,9 +19,40 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const slug = (s) => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'workspace';
 
+// Daily lead quota: 1..100,000, or 0 = no limit ("unlimited" is accepted too). null = invalid.
 function quotaClamp(v) {
+  if (v === 'unlimited' || v === null) return 0;
   const n = Math.floor(Number(v));
-  return Number.isFinite(n) && n >= 1 && n <= 100000 ? n : null;
+  return Number.isFinite(n) && n >= 0 && n <= 100000 ? n : null;
+}
+const QUOTA_ERROR = 'Daily lead quota must be a whole number from 1 to 100,000, or 0 for no limit.';
+
+/**
+ * Create one workspace from SEED_WORKSPACE_* settings on start (only if that uuid doesn't exist yet; never changes
+ * an existing workspace or user). The owner login is stored like a generated one, so the admin portal can show it.
+ */
+export async function seedWorkspace(env = process.env) {
+  const uuid = String(env.SEED_WORKSPACE_UUID || '').trim().toLowerCase();
+  if (!uuid) return null;
+  if (!/^[0-9a-f-]{36}$/.test(uuid)) { console.warn('SEED_WORKSPACE_UUID must be a uuid'); return null; }
+  if (await col('workspaces').findOne({ uuid })) return { uuid, created: false };
+  const name = String(env.SEED_WORKSPACE_NAME || 'Workspace').trim().slice(0, 80);
+  const dailyQuota = quotaClamp(env.SEED_WORKSPACE_DAILY_QUOTA ?? config.defaultDailyQuota) ?? config.defaultDailyQuota;
+  const email = normalizeEmail(env.SEED_WORKSPACE_EMAIL);
+  const password = String(env.SEED_WORKSPACE_PASSWORD || '');
+  const now = new Date().toISOString();
+  await col('workspaces').insertOne({ uuid, name, dailyQuota, createdAt: now, updatedAt: now });
+  if (email && password.length >= 8) {
+    if (await col('users').findOne({ email })) console.warn(`seed workspace: a user ${email} already exists; no owner login added`);
+    else {
+      await col('users').insertOne({
+        id: crypto.randomUUID(), workspaceUuid: uuid, email, name: `${name} admin`, role: 'owner', generated: true,
+        passwordHash: await hashPassword(password), passwordEnc: encrypt(password), createdAt: now,
+      });
+    }
+  } else console.warn('seed workspace: SEED_WORKSPACE_EMAIL / SEED_WORKSPACE_PASSWORD (8+ characters) missing; no owner login added');
+  console.log(`Created workspace "${name}" (${uuid})`);
+  return { uuid, created: true };
 }
 
 /** Create the super admin from ADMIN_EMAIL / ADMIN_PASSWORD (the env is the source of truth). */
@@ -140,7 +171,7 @@ export function createApp() {
     const name = String(req.body?.name || '').trim();
     const dailyQuota = quotaClamp(req.body?.dailyQuota ?? config.defaultDailyQuota);
     if (!name || name.length > 80) return res.status(400).json({ error: 'Enter a workspace name (up to 80 characters).' });
-    if (!dailyQuota) return res.status(400).json({ error: 'Daily lead quota must be a whole number from 1 to 100,000.' });
+    if (dailyQuota == null) return res.status(400).json({ error: QUOTA_ERROR });
     const uuid = crypto.randomUUID();
     const now = new Date().toISOString();
     const password = generatePassword();
@@ -167,9 +198,9 @@ export function createApp() {
       if (!name || name.length > 80) return res.status(400).json({ error: 'Enter a workspace name (up to 80 characters).' });
       set.name = name;
     }
-    if (req.body?.dailyQuota != null) {
+    if (req.body?.dailyQuota !== undefined) {
       const q = quotaClamp(req.body.dailyQuota);
-      if (!q) return res.status(400).json({ error: 'Daily lead quota must be a whole number from 1 to 100,000.' });
+      if (q == null) return res.status(400).json({ error: QUOTA_ERROR });
       set.dailyQuota = q;
     }
     const r = await col('workspaces').findOneAndUpdate({ uuid: req.params.uuid }, { $set: set }, { returnDocument: 'after' });
@@ -217,7 +248,7 @@ export function createApp() {
   ws.post('/jobs', wrap(async (req, res) => {
     const { category, location, target, options } = req.body || {};
     if (!category?.trim() || !location?.trim()) return res.status(400).json({ error: 'Enter a business type and a location.' });
-    const remaining = req.workspace.dailyQuota - (await usageRepo.today(req.workspace.uuid));
+    const remaining = req.workspace.dailyQuota ? req.workspace.dailyQuota - (await usageRepo.today(req.workspace.uuid)) : Infinity;
     if (remaining <= 0) {
       return res.status(429).json({ error: `Today's quota of ${req.workspace.dailyQuota} leads is used up. It resets at midnight (${config.quotaTimeZone}).` });
     }

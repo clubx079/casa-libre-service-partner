@@ -98,7 +98,8 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
     if (!s) throw new LeadDbError('Lead Finder DB is not configured (LEADFINDER_DB_URL / LEADFINDER_DB_SECRET_KEY).', 503);
     const res = await fetchImpl(`${s.url}/rest/v1/${pathAndQuery}`, {
       method,
-      headers: { apikey: s.key, Authorization: `Bearer ${s.key}`, 'Content-Type': 'application/json', ...(prefer ? { Prefer: prefer } : {}) },
+      // No Content-Type without a body: the AiroBase gateway rejects an empty JSON body (FST_ERR_CTP_EMPTY_JSON_BODY).
+      headers: { apikey: s.key, Authorization: `Bearer ${s.key}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(prefer ? { Prefer: prefer } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await res.text();

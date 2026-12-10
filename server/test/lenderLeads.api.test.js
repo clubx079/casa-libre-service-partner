@@ -2,8 +2,8 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { config } from '../src/config.js';
-import { connect, disconnect } from '../src/db.js';
-import { createApp, seedAdmin } from '../src/app.js';
+import { connect, disconnect, usageRepo, col } from '../src/db.js';
+import { createApp, seedAdmin, seedWorkspace } from '../src/app.js';
 
 // Lender leads routes, with the Lead Finder DB replaced by an in-memory fake PostgREST.
 let mongo; let app; const ws = {};
@@ -90,5 +90,34 @@ describe('lender leads API', () => {
     expect(all.text).toContain('Bo');
     expect(all.text).not.toContain('Alan');
     expect((await request(app).post(`/api/workspaces/${ws.Alpha.uuid}/lender/leads/export`).set({ authorization: `Bearer ${ws.Alpha.token}` }).send({ ids: [] })).status).toBe(400);
+  });
+});
+
+describe('no-limit workspaces and the seeded workspace', () => {
+  const SEED = { SEED_WORKSPACE_UUID: '0b8f3f5e-6a51-4c3e-9d0e-3f6f1c2a7b10', SEED_WORKSPACE_NAME: 'Airo', SEED_WORKSPACE_DAILY_QUOTA: '0', SEED_WORKSPACE_EMAIL: 'Owner@Example.com', SEED_WORKSPACE_PASSWORD: 'owner-pass-123' };
+
+  it('creates the seeded workspace once, with no limit and a working owner login', async () => {
+    expect(await seedWorkspace(SEED)).toEqual({ uuid: SEED.SEED_WORKSPACE_UUID, created: true });
+    expect(await seedWorkspace({ ...SEED, SEED_WORKSPACE_NAME: 'Changed' })).toEqual({ uuid: SEED.SEED_WORKSPACE_UUID, created: false });
+    const w = await col('workspaces').findOne({ uuid: SEED.SEED_WORKSPACE_UUID });
+    expect(w).toMatchObject({ name: 'Airo', dailyQuota: 0 });
+    const login = await request(app).post('/api/auth/login').send({ kind: 'user', email: 'owner@example.com', password: SEED.SEED_WORKSPACE_PASSWORD });
+    expect(login.status).toBe(200);
+    expect(login.body.workspaceUuid).toBe(SEED.SEED_WORKSPACE_UUID);
+    expect(login.body.role).toBe('owner');
+    const info = await request(app).get(`/api/workspaces/${SEED.SEED_WORKSPACE_UUID}`).set({ authorization: `Bearer ${login.body.token}` });
+    expect(info.body.dailyQuota).toBe(0);
+  });
+
+  it('a 0 quota never runs out; the admin can set and clear no-limit', async () => {
+    for (let i = 0; i < 5; i++) expect(await usageRepo.consume(SEED.SEED_WORKSPACE_UUID, 0)).toBe(true);
+    expect(await usageRepo.today(SEED.SEED_WORKSPACE_UUID)).toBe(5);
+    const admin = (await request(app).post('/api/auth/login').send({ kind: 'admin', ...ADMIN })).body.token;
+    const a = { authorization: `Bearer ${admin}` };
+    const created = await request(app).post('/api/admin/workspaces').set(a).send({ name: 'Free', dailyQuota: 0 });
+    expect(created.status).toBe(201);
+    expect(created.body.dailyQuota).toBe(0);
+    expect((await request(app).patch(`/api/admin/workspaces/${created.body.uuid}`).set(a).send({ dailyQuota: 250 })).body.dailyQuota).toBe(250);
+    expect((await request(app).patch(`/api/admin/workspaces/${created.body.uuid}`).set(a).send({ dailyQuota: -1 })).status).toBe(400);
   });
 });
