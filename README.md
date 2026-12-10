@@ -151,6 +151,8 @@ Set `SEED_WORKSPACE_UUID`, `SEED_WORKSPACE_NAME`, `SEED_WORKSPACE_DAILY_QUOTA` (
 `SEED_WORKSPACE_PASSWORD` and the server creates that workspace and its owner login on start, once. Leads already in
 the Lead Finder DB under that uuid show up in it right away.
 
+Or add one workspace by hand on the server (touches nothing else): `cd server && node scripts/add-workspace.js --uuid <uuid> --name <name> --quota 0 --email <email> --password <password>`.
+
 A daily lead quota of 0 means no limit (admin portal: "No limit" checkbox).
 
 ## Deploy with Docker
