@@ -24,6 +24,19 @@ function withTimeout(promise, ms, message) {
 const live = new Map(); // jobId -> { emitter, cancelled, logs, workspaceUuid }
 const queue = [];
 let running = false;
+let currentJobId = null;
+const rssMb = () => Math.round(process.memoryUsage().rss / 1048576);
+
+/** A process-level error (unhandled rejection / uncaught exception): written to the running job's log and
+ *  saved on the job, so a crash or restart leaves a trace of its cause. Never throws. */
+export function noteProcessProblem(kind, err) {
+  try {
+    const msg = `${kind}: ${String(err?.stack || err?.message || err).split(/\r?\n/).slice(0, 4).join(' | ').slice(0, 480)}`;
+    const l = currentJobId ? live.get(currentJobId) : null;
+    if (l) { const entry = { t: new Date().toISOString(), msg }; l.logs.push(entry); if (l.logs.length > 300) l.logs.shift(); l.emitter.emit('event', { type: 'log', ...entry }); }
+    if (currentJobId) jobsRepo.update(currentJobId, { error: msg.slice(0, 500) }).catch(() => {});
+  } catch { /* never throw from the handler */ }
+}
 
 export const DEFAULT_OPTIONS = {
   sources: ['google_maps', 'osm'],
@@ -93,7 +106,8 @@ async function pump() {
   if (running || !queue.length) return;
   running = true;
   const job = queue.shift();
-  try { await (job.type === 'lender' ? runLenderJob(job) : runJob(job)); } finally { running = false; pump(); }
+  currentJobId = job.id;
+  try { await (job.type === 'lender' ? runLenderJob(job) : runJob(job)); } finally { running = false; currentJobId = null; pump(); }
 }
 
 export function qualifies(lead, o) {
@@ -307,6 +321,7 @@ function lenderStats(state, stage, t0) {
     gradeB: kept.filter((l) => l.score?.grade === 'B').length,
     gradeC: kept.filter((l) => l.score?.grade === 'C').length,
     withDecisionMaker: kept.filter((l) => l.decisionMaker).length,
+    rssMb: rssMb(),
     stage, startedAt: new Date(t0).toISOString(), elapsedMs: Date.now() - t0,
   };
 }
@@ -324,6 +339,7 @@ async function runLenderJob(job) {
   await jobsRepo.update(job.id, { status: 'running', stats: lenderStats(null, 'starting', t0) });
   emit({ type: 'status', status: 'running' });
   const o = job.options || {};
+  let memTimer = null;
   try {
     const { runLenderPipeline } = await import('./lender/pipeline.js');
     let seedLenders = null;
@@ -335,6 +351,16 @@ async function runLenderJob(job) {
       try { excludeIds = await db.knownIds(job.workspaceUuid); log(`skipping ${excludeIds.size} lender ids/domains already in this workspace`); } catch (e) { log(`could not read known lenders: ${e.message}`); }
     }
     let current = null;
+    let lastStats = lenderStats(null, 'starting', t0);
+    let tick = 0;
+    // Memory every minute on the job (stats.rssMb) and in the log every 5 minutes, so an out-of-memory
+    // restart shows its trend before it happens.
+    memTimer = setInterval(() => {
+      lastStats = { ...lastStats, rssMb: rssMb(), elapsedMs: Date.now() - t0 };
+      jobsRepo.update(job.id, { stats: lastStats }).catch(() => {});
+      if (++tick % 5 === 0) log(`memory: ${lastStats.rssMb} MB`);
+    }, 60000);
+    memTimer.unref?.();
     const state = await runLenderPipeline({
       name: o.name, runDir: job.runDir, states: o.states, counties: o.counties, limit: o.limit, from: o.from || null,
       seedLenders, excludeIds, timeBudgetMs: (o.timeBudgetMin || LENDER_DEFAULTS.timeBudgetMin) * 60000,
@@ -343,6 +369,7 @@ async function runLenderJob(job) {
       onStage: (stage, _s, st) => {
         current = stage;
         const stats = lenderStats(st, stage, t0);
+        lastStats = stats;
         jobsRepo.update(job.id, { stats }).catch(() => {});
         emit({ type: 'stats', stats });
       },
@@ -361,6 +388,7 @@ async function runLenderJob(job) {
     log(`Lender run failed: ${e.message}`);
     emit({ type: 'status', status: 'failed', error: e.message });
   } finally {
+    if (memTimer) clearInterval(memTimer);
     setTimeout(() => live.delete(job.id), 10 * 60 * 1000).unref?.();
   }
 }

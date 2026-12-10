@@ -4,6 +4,12 @@ import { createApp, seedAdmin, seedWorkspace } from './app.js';
 import { closeBrowser } from './browser.js';
 import { probeLlm } from './enrich/people.js';
 import { ensureStarted, stopSearchHelper } from './searchHelper.js';
+import { noteProcessProblem } from './jobs.js';
+
+// A stray promise rejection or exception inside a job must not kill the server (and every running job with it):
+// log it, record it on the running job, keep serving.
+process.on('unhandledRejection', (e) => { console.error('unhandledRejection', e); noteProcessProblem('unhandled rejection', e); });
+process.on('uncaughtException', (e) => { console.error('uncaughtException', e); noteProcessProblem('uncaught exception', e); });
 
 const missing = ['jwtSecret', 'encryptionKey'].filter((k) => !config[k]);
 if (missing.length) {
