@@ -1,0 +1,437 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import express from 'express';
+import { config, capabilities } from './config.js';
+import { col, jobsRepo, leadsRepo, usageRepo } from './db.js';
+import {
+  checkPassword, decrypt, encrypt, generatePassword, hashPassword, normalizeEmail, requireAdmin, requireOwner,
+  requireWorkspace, signToken, currentUser,
+} from './auth.js';
+import { cancelJob, cancelWorkspaceJobs, createJob, createLenderJob, DEFAULT_OPTIONS, LENDER_DEFAULTS, lenderJobInput, queuePosition, recentLogs, subscribe } from './jobs.js';
+import { llmState } from './enrich/people.js';
+import { freeSearchAvailable } from './searchHelper.js';
+import { toCsv } from './csv.js';
+
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const caps = () => capabilities({ llmDisabledReason: llmState.disabledReason, freeSearch: freeSearchAvailable() });
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const slug = (s) => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'workspace';
+
+function quotaClamp(v) {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n >= 1 && n <= 100000 ? n : null;
+}
+
+/** Create the super admin from ADMIN_EMAIL / ADMIN_PASSWORD (the env is the source of truth). */
+export async function seedAdmin() {
+  if (!config.adminEmail || !config.adminPassword) return;
+  const email = normalizeEmail(config.adminEmail);
+  const existing = await col('admins').findOne({ email });
+  if (existing && (await checkPassword(config.adminPassword, existing.passwordHash))) return;
+  await col('admins').updateOne({ email }, { $set: { email, passwordHash: await hashPassword(config.adminPassword) }, $setOnInsert: { createdAt: new Date().toISOString() } }, { upsert: true });
+}
+
+async function workspaceSummary(ws, { withCredentials } = {}) {
+  const [usedToday, users, jobs, leads, owner] = await Promise.all([
+    usageRepo.today(ws.uuid),
+    col('users').countDocuments({ workspaceUuid: ws.uuid }),
+    col('jobs').countDocuments({ workspaceUuid: ws.uuid }),
+    col('leads').countDocuments({ workspaceUuid: ws.uuid }),
+    withCredentials ? col('users').findOne({ workspaceUuid: ws.uuid, role: 'owner', generated: true }) : null,
+  ]);
+  return {
+    uuid: ws.uuid, name: ws.name, dailyQuota: ws.dailyQuota, createdAt: ws.createdAt, updatedAt: ws.updatedAt || null,
+    usedToday, users, jobs, leads,
+    ...(withCredentials ? { credentials: owner ? { email: owner.email, password: decrypt(owner.passwordEnc) } : null } : {}),
+  };
+}
+
+/** Copy a lender run's lenders to the Lead Finder DB for the run's workspace (no-op when the DB isn't configured). */
+async function syncLenderRun(job, { throwOnError = false } = {}) {
+  const { leadDb } = await import('./lender/leadDb.js');
+  const db = leadDb();
+  if (!db.configured) { if (throwOnError) throw Object.assign(new Error('Lead Finder DB is not configured'), { status: 503 }); return { lenders: 0, skipped: true }; }
+  try { return await db.syncRun({ runDir: job.runDir, workspaceUuid: job.workspaceUuid, jobId: job.id }); } catch (e) {
+    if (throwOnError) throw e;
+    console.warn(`[leadDb] sync ${job.id}: ${e.message}`);
+    return { lenders: 0, error: e.message };
+  }
+}
+
+const userOut = (u) => ({ id: u.id, email: u.email, name: u.name || null, role: u.role, generated: Boolean(u.generated), createdAt: u.createdAt });
+
+export function createApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 'loopback');
+  // Grok bot report for a lender run (public; auth = the run's one-time token, checked against its hash).
+  // Registered before the 1 MB JSON parser: reports can be bigger.
+  app.post('/api/lender/grok-report', express.json({ limit: '3mb' }), wrap(async (req, res) => {
+    const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+    if (!bearer) return res.status(401).json({ error: 'missing token' });
+    const { receiveGrokReport, runDirForGrokRun } = await import('./lender/grok.js');
+    try {
+      const out = await receiveGrokReport(req.body, bearer);
+      if (!out?.already) {
+        // Best effort: the report is saved in the run files either way.
+        try {
+          const runDir = runDirForGrokRun(req.body?.runId);
+          const job = runDir ? await col('jobs').findOne({ runDir, type: 'lender' }) : null;
+          if (job) await syncLenderRun(job);
+        } catch (e) { console.warn(`[leadDb] grok report sync: ${e.message}`); }
+      }
+      res.json(out);
+    } catch (e) {
+      res.status(e?.status || 500).json({ error: String(e?.message || e).slice(0, 200) });
+    }
+  }));
+
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req, res) => res.json({ ok: true }));
+
+  // ---------- auth ----------
+
+  const attempts = new Map(); // ip -> { n, until }
+  app.post('/api/auth/login', wrap(async (req, res) => {
+    const ip = req.ip;
+    const a = attempts.get(ip);
+    if (a && a.until > Date.now()) return res.status(429).json({ error: 'Too many attempts. Wait a minute and try again.' });
+    const email = normalizeEmail(req.body?.email);
+    const password = String(req.body?.password || '');
+    const fail = () => {
+      const n = (attempts.get(ip)?.n || 0) + 1;
+      attempts.set(ip, { n, until: n >= 8 ? Date.now() + 60000 : 0 });
+      return res.status(401).json({ error: 'Wrong email or password.' });
+    };
+    if (req.body?.kind === 'admin') {
+      const admin = await col('admins').findOne({ email });
+      if (!admin || !(await checkPassword(password, admin.passwordHash))) return fail();
+      attempts.delete(ip);
+      return res.json({ token: signToken({ kind: 'admin', email: admin.email }), kind: 'admin', email: admin.email });
+    }
+    const user = await col('users').findOne({ email });
+    if (!user || !(await checkPassword(password, user.passwordHash))) return fail();
+    attempts.delete(ip);
+    return res.json({ token: signToken({ kind: 'user', sub: user.id }), kind: 'user', email: user.email, role: user.role, workspaceUuid: user.workspaceUuid });
+  }));
+
+  app.get('/api/auth/me', wrap(async (req, res) => {
+    const who = await currentUser(req);
+    if (!who) return res.status(401).json({ error: 'Login required' });
+    res.json(who);
+  }));
+
+  // ---------- admin portal ----------
+
+  const admin = express.Router();
+  admin.use(requireAdmin);
+
+  admin.get('/system', (_req, res) => res.json({ capabilities: caps(), quotaTimeZone: config.quotaTimeZone }));
+
+  admin.get('/workspaces', wrap(async (_req, res) => {
+    const list = await col('workspaces').find().sort({ createdAt: -1 }).toArray();
+    res.json(await Promise.all(list.map((ws) => workspaceSummary(ws, { withCredentials: true }))));
+  }));
+
+  admin.post('/workspaces', wrap(async (req, res) => {
+    const name = String(req.body?.name || '').trim();
+    const dailyQuota = quotaClamp(req.body?.dailyQuota ?? config.defaultDailyQuota);
+    if (!name || name.length > 80) return res.status(400).json({ error: 'Enter a workspace name (up to 80 characters).' });
+    if (!dailyQuota) return res.status(400).json({ error: 'Daily lead quota must be a whole number from 1 to 100,000.' });
+    const uuid = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const password = generatePassword();
+    const email = `${slug(name)}-${uuid.slice(0, 6)}@leadgen.workspace`;
+    await col('workspaces').insertOne({ uuid, name, dailyQuota, createdAt: now, updatedAt: now });
+    await col('users').insertOne({
+      id: crypto.randomUUID(), workspaceUuid: uuid, email, name: `${name} admin`, role: 'owner', generated: true,
+      passwordHash: await hashPassword(password), passwordEnc: encrypt(password), createdAt: now,
+    });
+    res.status(201).json(await workspaceSummary(await col('workspaces').findOne({ uuid }), { withCredentials: true }));
+  }));
+
+  admin.get('/workspaces/:uuid', wrap(async (req, res) => {
+    const ws = await col('workspaces').findOne({ uuid: req.params.uuid });
+    if (!ws) return res.status(404).json({ error: 'Workspace not found' });
+    const users = await col('users').find({ workspaceUuid: ws.uuid }).sort({ createdAt: 1 }).toArray();
+    res.json({ ...(await workspaceSummary(ws, { withCredentials: true })), members: users.map(userOut) });
+  }));
+
+  admin.patch('/workspaces/:uuid', wrap(async (req, res) => {
+    const set = { updatedAt: new Date().toISOString() };
+    if (req.body?.name != null) {
+      const name = String(req.body.name).trim();
+      if (!name || name.length > 80) return res.status(400).json({ error: 'Enter a workspace name (up to 80 characters).' });
+      set.name = name;
+    }
+    if (req.body?.dailyQuota != null) {
+      const q = quotaClamp(req.body.dailyQuota);
+      if (!q) return res.status(400).json({ error: 'Daily lead quota must be a whole number from 1 to 100,000.' });
+      set.dailyQuota = q;
+    }
+    const r = await col('workspaces').findOneAndUpdate({ uuid: req.params.uuid }, { $set: set }, { returnDocument: 'after' });
+    if (!r) return res.status(404).json({ error: 'Workspace not found' });
+    res.json(await workspaceSummary(r, { withCredentials: true }));
+  }));
+
+  admin.post('/workspaces/:uuid/reset-password', wrap(async (req, res) => {
+    const owner = await col('users').findOne({ workspaceUuid: req.params.uuid, role: 'owner', generated: true });
+    if (!owner) return res.status(404).json({ error: 'Workspace login not found' });
+    const password = generatePassword();
+    await col('users').updateOne({ id: owner.id }, { $set: { passwordHash: await hashPassword(password), passwordEnc: encrypt(password) } });
+    res.json({ email: owner.email, password });
+  }));
+
+  admin.delete('/workspaces/:uuid', wrap(async (req, res) => {
+    const { uuid } = req.params;
+    if (!(await col('workspaces').findOne({ uuid }))) return res.status(404).json({ error: 'Workspace not found' });
+    await cancelWorkspaceJobs(uuid);
+    await Promise.all(['leads', 'jobs', 'users', 'usage'].map((c) => col(c).deleteMany({ workspaceUuid: uuid })));
+    await col('workspaces').deleteOne({ uuid });
+    const { leadDb } = await import('./lender/leadDb.js');
+    const db = leadDb();
+    if (db.configured) await db.removeWorkspace(uuid).catch((e) => console.warn(`[leadDb] workspace delete: ${e.message}`));
+    res.json({ ok: true });
+  }));
+
+  app.use('/api/admin', admin);
+
+  // ---------- workspace (tenant) API: /api/workspaces/:uuid/... ----------
+
+  const ws = express.Router({ mergeParams: true });
+  ws.use(requireWorkspace);
+
+  ws.get('/', wrap(async (req, res) => {
+    const usedToday = await usageRepo.today(req.workspace.uuid);
+    res.json({
+      uuid: req.workspace.uuid, name: req.workspace.name, dailyQuota: req.workspace.dailyQuota, usedToday,
+      quotaTimeZone: config.quotaTimeZone, me: req.who, capabilities: caps(), defaults: DEFAULT_OPTIONS,
+    });
+  }));
+
+  ws.get('/jobs', wrap(async (req, res) => res.json((await jobsRepo.list(req.workspace.uuid)).filter((j) => j.type !== 'lender'))));
+
+  ws.post('/jobs', wrap(async (req, res) => {
+    const { category, location, target, options } = req.body || {};
+    if (!category?.trim() || !location?.trim()) return res.status(400).json({ error: 'Enter a business type and a location.' });
+    const remaining = req.workspace.dailyQuota - (await usageRepo.today(req.workspace.uuid));
+    if (remaining <= 0) {
+      return res.status(429).json({ error: `Today's quota of ${req.workspace.dailyQuota} leads is used up. It resets at midnight (${config.quotaTimeZone}).` });
+    }
+    const job = await createJob({ workspaceUuid: req.workspace.uuid, createdBy: req.who.email, category, location, target, options });
+    res.status(201).json(job);
+  }));
+
+  const loadJob = wrap(async (req, res, next) => {
+    const job = await jobsRepo.get(req.workspace.uuid, req.params.id);
+    if (!job) return res.status(404).json({ error: 'Search not found' });
+    req.job = job;
+    next();
+  });
+
+  ws.get('/jobs/:id', loadJob, (req, res) => res.json({ ...req.job, logs: recentLogs(req.job.id), queuePosition: queuePosition(req.job.id) }));
+  ws.get('/jobs/:id/leads', loadJob, wrap(async (req, res) => res.json(await leadsRepo.byJob(req.workspace.uuid, req.job.id))));
+
+  ws.get('/jobs/:id/events', loadJob, (req, res) => {
+    res.set({ 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    res.flushHeaders();
+    const send = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+    const unsubscribe = subscribe(req.job.id, send);
+    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+    req.on('close', () => { clearInterval(ping); unsubscribe(); });
+  });
+
+  ws.post('/jobs/:id/cancel', loadJob, wrap(async (req, res) => res.json({ ok: await cancelJob(req.job.id) })));
+
+  ws.delete('/jobs/:id', loadJob, wrap(async (req, res) => {
+    await cancelJob(req.job.id);
+    await jobsRepo.remove(req.workspace.uuid, req.job.id);
+    res.json({ ok: true });
+  }));
+
+  ws.get('/jobs/:id/export.csv', loadJob, wrap(async (req, res) => {
+    const name = `${req.job.category}-${req.job.location}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    res.set({ 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="leads-${name}.csv"` });
+    res.send('﻿' + toCsv(await leadsRepo.byJob(req.workspace.uuid, req.job.id)));
+  }));
+
+  // ---------- lender lead engine runs (job type "lender"; files in runs/<date>-<name>/) ----------
+
+  const lenderOut = (j) => ({
+    id: j.id, name: j.options?.name, status: j.status, options: j.options, stats: j.stats, error: j.error || null,
+    createdBy: j.createdBy, createdAt: j.createdAt, finishedAt: j.finishedAt || null, run: path.basename(j.runDir || ''),
+  });
+
+  ws.get('/lender/jobs', wrap(async (req, res) => {
+    const list = await col('jobs').find({ workspaceUuid: req.workspace.uuid, type: 'lender' }).sort({ createdAt: -1 }).limit(200).toArray();
+    res.json({ defaults: LENDER_DEFAULTS, jobs: list.map(lenderOut) });
+  }));
+
+  ws.post('/lender/jobs', wrap(async (req, res) => {
+    const { error, value } = lenderJobInput(req.body || {});
+    if (error) return res.status(400).json({ error });
+    const job = await createLenderJob({ workspaceUuid: req.workspace.uuid, createdBy: req.who.email, input: value });
+    res.status(201).json(lenderOut(job));
+  }));
+
+  const loadLenderJob = wrap(async (req, res, next) => {
+    const job = await jobsRepo.get(req.workspace.uuid, req.params.id);
+    if (!job || job.type !== 'lender') return res.status(404).json({ error: 'Lender run not found' });
+    req.job = job;
+    next();
+  });
+
+  const runFile = (job, name) => (job.runDir ? path.join(job.runDir, name) : null);
+
+  ws.get('/lender/jobs/:id', loadLenderJob, wrap(async (req, res) => {
+    const { readJson } = await import('./lender/export.js');
+    const state = readJson(runFile(req.job, 'state.json'));
+    res.json({
+      ...lenderOut(req.job), logs: recentLogs(req.job.id), queuePosition: queuePosition(req.job.id),
+      run: state ? {
+        status: state.status, stopReason: state.stopReason, done: state.done, stageStats: state.stageStats, missing: state.missing,
+        grok: (state.grok?.batches || []).map((b) => ({ runId: b.runId, mode: b.mode, status: b.status, lenders: b.refs?.length || 0, error: b.error || null, reportedAt: b.reportedAt || null })),
+        eval: state.eval || null,
+      } : null,
+      files: Object.fromEntries(['leads.csv', 'leads.json', 'report.md', 'grok-job.txt'].map((f) => [f, fs.existsSync(runFile(req.job, f) || '')])),
+    });
+  }));
+
+  ws.get('/lender/jobs/:id/results', loadLenderJob, wrap(async (req, res) => {
+    const { readJson } = await import('./lender/export.js');
+    res.json(readJson(runFile(req.job, 'leads.json'), []));
+  }));
+
+  const sendRunFile = (name, type) => [loadLenderJob, (req, res) => {
+    const file = runFile(req.job, name);
+    if (!file || !fs.existsSync(file)) return res.status(404).json({ error: `${name} not written yet` });
+    res.set({ 'content-type': type, 'content-disposition': `attachment; filename="${path.basename(req.job.runDir)}-${name}"` });
+    res.send(fs.readFileSync(file));
+  }];
+  ws.get('/lender/jobs/:id/leads.csv', ...sendRunFile('leads.csv', 'text/csv; charset=utf-8'));
+  ws.get('/lender/jobs/:id/report.md', ...sendRunFile('report.md', 'text/markdown; charset=utf-8'));
+  ws.get('/lender/jobs/:id/grok-job.txt', ...sendRunFile('grok-job.txt', 'text/plain; charset=utf-8'));
+
+  // Manual Grok mode: paste the bot's JSON answer.
+  ws.post('/lender/jobs/:id/grok-import', loadLenderJob, wrap(async (req, res) => {
+    const answer = req.body?.answer;
+    if (!answer) return res.status(400).json({ error: 'Paste the JSON answer from Grok.' });
+    const { importGrokReport } = await import('./lender/grok.js');
+    let out;
+    try { out = await importGrokReport(req.job.runDir, answer); } catch (e) { return res.status(400).json({ error: String(e.message).slice(0, 200) }); }
+    await syncLenderRun(req.job);
+    res.json(out);
+  }));
+
+  ws.post('/lender/jobs/:id/cancel', loadLenderJob, wrap(async (req, res) => res.json({ ok: await cancelJob(req.job.id) })));
+
+  // Copy a finished run to the Lead Finder DB again (for example after the DB was configured).
+  ws.post('/lender/jobs/:id/sync', loadLenderJob, wrap(async (req, res) => {
+    const r = await syncLenderRun(req.job, { throwOnError: true });
+    res.json({ ok: true, ...r });
+  }));
+
+  // ---------- lender leads (Lead Finder DB, this workspace only) ----------
+
+  const leadsDb = async () => (await import('./lender/leadDb.js')).leadDb();
+  const dbError = (res, e) => res.status(e?.status || 500).json({ error: String(e?.message || e).slice(0, 300) });
+
+  ws.get('/lender/leads', wrap(async (req, res) => {
+    const db = await leadsDb();
+    if (!db.configured) return res.json({ configured: false, leads: [], runs: [] });
+    try { res.json({ configured: true, ...(await db.list(req.workspace.uuid)) }); } catch (e) { dbError(res, e); }
+  }));
+
+  const sendLeadsCsv = async (req, res, ids) => {
+    const db = await leadsDb();
+    const { leadsToCsv } = await import('./lender/leadView.js');
+    try {
+      const rows = await db.exportRows(req.workspace.uuid, ids);
+      const slugName = String(req.workspace.name || 'workspace').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'workspace';
+      res.set({ 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="lender-leads-${slugName}-${new Date().toISOString().slice(0, 10)}.csv"` });
+      res.send(leadsToCsv(rows));
+    } catch (e) { dbError(res, e); }
+  };
+  ws.get('/lender/leads.csv', wrap((req, res) => sendLeadsCsv(req, res, null)));
+  ws.post('/lender/leads/export', wrap(async (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(Boolean).slice(0, 10000) : null;
+    if (!ids?.length) return res.status(400).json({ error: 'No leads selected' });
+    return sendLeadsCsv(req, res, ids);
+  }));
+
+  ws.get('/lender/leads/:id', wrap(async (req, res) => {
+    const db = await leadsDb();
+    try {
+      const lead = await db.get(req.workspace.uuid, req.params.id);
+      if (!lead) return res.status(404).json({ error: 'Lead not found' });
+      res.json(lead);
+    } catch (e) { dbError(res, e); }
+  }));
+
+  ws.patch('/lender/leads/:id', wrap(async (req, res) => {
+    const db = await leadsDb();
+    const { status, note } = req.body || {};
+    try { res.json({ saved: await db.saveSales(req.workspace.uuid, req.params.id, { status, note }, req.who.email || null) }); } catch (e) { dbError(res, e); }
+  }));
+
+  // Users of this workspace
+  ws.get('/users', wrap(async (req, res) => {
+    const users = await col('users').find({ workspaceUuid: req.workspace.uuid }).sort({ createdAt: 1 }).toArray();
+    res.json(users.map(userOut));
+  }));
+
+  ws.post('/users', requireOwner, wrap(async (req, res) => {
+    const email = normalizeEmail(req.body?.email);
+    const name = String(req.body?.name || '').trim().slice(0, 80) || null;
+    const role = req.body?.role === 'owner' ? 'owner' : 'member';
+    if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+    const given = String(req.body?.password || '');
+    if (given && given.length < 8) return res.status(400).json({ error: 'Passwords need at least 8 characters.' });
+    if (await col('users').findOne({ email })) return res.status(409).json({ error: 'A user with this email already exists.' });
+    const password = given || generatePassword();
+    const user = { id: crypto.randomUUID(), workspaceUuid: req.workspace.uuid, email, name, role, generated: false, passwordHash: await hashPassword(password), createdAt: new Date().toISOString() };
+    await col('users').insertOne(user);
+    res.status(201).json({ user: userOut(user), password });
+  }));
+
+  ws.post('/users/:id/reset-password', requireOwner, wrap(async (req, res) => {
+    const user = await col('users').findOne({ id: req.params.id, workspaceUuid: req.workspace.uuid });
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    const password = generatePassword();
+    const set = { passwordHash: await hashPassword(password) };
+    if (user.generated) set.passwordEnc = encrypt(password); // keep the admin portal's copy in sync
+    await col('users').updateOne({ id: user.id }, { $set: set });
+    res.json({ email: user.email, password });
+  }));
+
+  ws.delete('/users/:id', requireOwner, wrap(async (req, res) => {
+    const user = await col('users').findOne({ id: req.params.id, workspaceUuid: req.workspace.uuid });
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (user.generated) return res.status(400).json({ error: 'The workspace login created by the admin can’t be removed here.' });
+    if (req.who.kind === 'user' && req.who.id === user.id) return res.status(400).json({ error: 'You can’t remove yourself.' });
+    await col('users').deleteOne({ id: user.id });
+    res.json({ ok: true });
+  }));
+
+  app.use('/api/workspaces/:uuid', ws);
+
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
+
+  // ---------- frontend (single-page app) ----------
+
+  if (fs.existsSync(config.clientDist)) {
+    app.use(express.static(config.clientDist, { index: false, maxAge: '1h' }));
+    app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(config.clientDist, 'index.html')));
+  }
+
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, _req, res, _next) => {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong on the server. Check the server log.' });
+  });
+
+  return app;
+}

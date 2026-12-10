@@ -1,0 +1,335 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Contact, Download } from 'lucide-react'
+import { Badge, Button, Card, Empty, ErrorBanner, inputClass, Modal, Page, StatTile, Tab } from '../ui.jsx'
+import { dateTime, num } from '../format.js'
+import { GRADE_FILTERS, SALES_STATUSES, statusInfo, filterLeads, sortLeads, leadKpis } from '../../../server/src/lender/leadView.js'
+
+// Every lender lead of this workspace (Lead Finder DB): filters, full research per lead with its sources,
+// sales status + call notes, CSV export of the filtered list (engine columns first, then the sales columns).
+
+const GRADE_TONE = { A: 'ok', B: 'warn', C: 'neutral' }
+const STATUS_TONE = { neutral: 'neutral', info: 'info', success: 'ok', warning: 'warn', danger: 'bad' }
+const EMAIL_TONE = { verified: 'ok', catch_all: 'warn', risky: 'warn', guess: 'neutral', unknown: 'neutral', invalid: 'bad' }
+const nice = (s) => String(s ?? '').replace(/_/g, ' ')
+
+function A({ href, children }) {
+  if (!href) return null
+  return <a href={href} target="_blank" rel="noopener noreferrer" className="break-all text-info underline underline-offset-2">{children || href}</a>
+}
+
+function KV({ rows }) {
+  const list = rows.filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== false)
+  if (!list.length) return <p className="text-[12px] text-muted">Nothing found.</p>
+  return (
+    <div className="grid gap-x-3 gap-y-1.5 text-[13px]" style={{ gridTemplateColumns: '150px 1fr' }}>
+      {list.map(([k, v]) => [<div key={`${k}-k`} className="text-muted">{k}</div>, <div key={`${k}-v`} className="text-body">{v}</div>])}
+    </div>
+  )
+}
+
+function Section({ title, children }) {
+  return (
+    <div className="mt-5">
+      <h3 className="mb-2 border-b border-line pb-1 text-[11px] font-bold uppercase tracking-wider text-ink">{title}</h3>
+      {children}
+    </div>
+  )
+}
+
+function Sources({ list }) {
+  if (!list?.length) return null
+  return (
+    <div className="space-y-0.5">
+      {list.map((s, i) => <div key={i} className="text-[12px]">{nice(s.source)}{s.detail ? ` - ${s.detail}` : ''} {s.url && <A href={s.url}>[link]</A>}</div>)}
+    </div>
+  )
+}
+
+function LeadDetail({ api, id, onSaved }) {
+  const [lead, setLead] = useState(null)
+  const [err, setErr] = useState(null)
+  const [note, setNote] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [raw, setRaw] = useState(false)
+
+  useEffect(() => {
+    let off = false
+    api.lenderLead(id).then((l) => { if (!off) { setLead(l); setNote(l.sales_note || '') } }).catch((e) => !off && setErr(e.message))
+    return () => { off = true }
+  }, [api, id])
+
+  const save = async (patch) => {
+    setSaving(true); setErr(null)
+    try {
+      const { saved } = await api.saveLenderLead(id, patch)
+      setLead((l) => ({ ...l, ...saved }))
+      onSaved(id, saved)
+    } catch (e) { setErr(e.message) } finally { setSaving(false) }
+  }
+
+  if (!lead) return err ? <ErrorBanner>{err}</ErrorBanner> : <p className="text-[12px] text-muted">Loading…</p>
+  const l = lead.data || {}
+  const s = l.signals || {}; const c = l.contacts || {}; const o = l.decisionMaker
+  const ads = s.googleAds || {}; const g = s.gbp; const t = s.traffic || {}; const site = s.site || {}; const tags = s.tags || {}
+  const oe = c.owner?.email; const op = c.owner?.phone; const act = l.activity; const rs = l.research || {}
+
+  return (
+    <div>
+      <div className="flex items-start justify-between gap-3">
+        <div className="text-[12px] text-muted">
+          <A href={lead.website}>{lead.domain || lead.website}</A>{lead.city || lead.state ? ` - ${[lead.city, lead.state].filter(Boolean).join(', ')}` : ''}
+        </div>
+        <div className="text-right">
+          {lead.blocked ? <Badge tone="bad">Blocked: {nice(lead.blocked)}</Badge> : <Badge tone={GRADE_TONE[lead.grade]}>Grade {lead.grade}</Badge>}
+          <div className="mt-1 text-[12px] text-muted">{lead.points} points{lead.rank ? ` - rank ${lead.rank}` : ''}</div>
+        </div>
+      </div>
+
+      <div className="mt-4 rounded-[14px] border border-line bg-bone p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="ll-status" className="text-[12px] font-semibold text-ink">Sales status</label>
+          <select id="ll-status" className="rounded-input border border-ink/20 bg-card px-2.5 py-1.5 text-[13px]" disabled={saving}
+            value={lead.sales_status || 'new'} onChange={(e) => save({ status: e.target.value })}>
+            {SALES_STATUSES.map((st) => <option key={st.value} value={st.value}>{st.label}</option>)}
+          </select>
+          {lead.sales_updated_at && <span className="text-[11px] text-muted">updated {dateTime(lead.sales_updated_at)}{lead.sales_updated_by ? ` by ${lead.sales_updated_by}` : ''}</span>}
+        </div>
+        <textarea className={`${inputClass} mt-2`} rows={2} placeholder="Call notes (who you spoke to, what they said, next step)" value={note} onChange={(e) => setNote(e.target.value)} />
+        <div className="mt-2 flex items-center gap-2">
+          <Button variant="small" loading={saving} disabled={note === (lead.sales_note || '')} onClick={() => save({ note })}>Save note</Button>
+          {err && <span className="text-[12px] text-err">{err}</span>}
+        </div>
+      </div>
+
+      {lead.why_fit && (
+        <Section title="Why they fit">
+          <div className="rounded-r-[10px] border-l-[3px] border-ok bg-ok-bg px-3 py-2 text-[13px] text-body">{lead.why_fit}</div>
+        </Section>
+      )}
+
+      <Section title="Owner / decision maker">
+        {o ? (
+          <KV rows={[
+            ['Name', <span key="n"><b>{o.name}</b> <Badge tone={o.confirmed ? 'ok' : 'warn'}>{o.confirmed ? 'confirmed (2+ sources)' : 'one source'}</Badge></span>],
+            ['Title', o.title],
+            ['Sources', <Sources key="s" list={o.sources} />],
+            ['LinkedIn', l.linkedin?.owner ? <span key="li"><A href={l.linkedin.owner.url} /> <Badge tone={l.linkedin.owner.confidence === 'confirmed' ? 'ok' : 'warn'}>{l.linkedin.owner.confidence}</Badge></span> : null],
+            ['Owner socials', l.ownerSocials ? <div key="os">{['x', 'instagram', 'facebook'].filter((k) => l.ownerSocials[k]).map((k) => <div key={k}>{k}: <A href={l.ownerSocials[k]} /></div>)}</div> : null],
+          ]} />
+        ) : <p className="text-[12px] text-muted">Not found - left blank rather than guessed.</p>}
+        {(l.people || []).length > 1 && (
+          <details className="mt-2 text-[12px]">
+            <summary className="cursor-pointer text-muted">All {l.people.length} people seen</summary>
+            <ul className="ml-4 mt-1 list-disc space-y-1">
+              {l.people.map((p, i) => <li key={i}>{p.name}{p.title ? ` - ${p.title}` : ''}<div className="text-muted"><Sources list={p.sources} /></div></li>)}
+            </ul>
+          </details>
+        )}
+      </Section>
+
+      <Section title="Contacts">
+        <KV rows={[
+          ['Owner email', oe ? <span key="oe">{oe.value} <Badge tone={EMAIL_TONE[oe.status] || 'neutral'}>{nice(oe.status)}</Badge> <span className="text-muted">{nice(oe.source)}</span></span> : null],
+          ['Owner phone', op ? <span key="op">{op.e164 || op.value} {op.confidence && <Badge tone={op.confidence === 'confirmed' ? 'ok' : 'warn'}>{op.confidence}</Badge>} <span className="text-muted">{nice(op.source)}</span> {op.url && <A href={op.url}>[link]</A>}</span> : null],
+          ['Business phones', (c.business?.phones || []).length ? <div key="bp">{c.business.phones.map((p, i) => <div key={i}>{p.value} <A href={p.url}>[link]</A></div>)}</div> : null],
+          ['Business emails', (c.business?.emails || []).length ? <div key="be">{c.business.emails.map((e, i) => <div key={i}>{e.value} <Badge tone={EMAIL_TONE[e.status] || 'neutral'}>{nice(e.status || 'seen')}</Badge> <A href={e.url}>[link]</A></div>)}</div> : null],
+          ['WhatsApp', (c.business?.whatsapp || []).map((w) => (typeof w === 'string' ? w : w.value || w.e164)).join(', ')],
+          ['Company LinkedIn', l.linkedin?.company ? <A key="cl" href={l.linkedin.company.url} /> : null],
+          ['Socials', Object.entries(l.socials || {}).filter(([, v]) => v).length ? <div key="so">{Object.entries(l.socials).filter(([, v]) => v).map(([k, v]) => <div key={k}>{k}: <A href={v} /></div>)}</div> : null],
+        ]} />
+      </Section>
+
+      <Section title="Research completeness">
+        <KV rows={[
+          ['Score', rs.score != null ? <span key="rs"><b>{rs.score}%</b>{(rs.families || []).length ? <span className="text-muted"> - owner confirmed by: {rs.families.join(', ')}</span> : null}</span> : null],
+          ['Still missing', (rs.missing || []).join('; ')],
+        ]} />
+      </Section>
+
+      <Section title="Marketing signals">
+        <KV rows={[
+          ['Google Ads', <span key="ga">{ads.running == null ? 'unknown' : ads.running ? <b>running</b> : ads.recentlyRan ? 'stopped' : 'not running'}{ads.adCount != null ? ` (${ads.adCount} ads${ads.lastShown ? `, last ${ads.lastShown}` : ''})` : ''} <A href={ads.url}>[Transparency Center]</A></span>],
+          ['Google profile', g ? <span key="gp">{g.rating ?? '-'} stars, {g.reviews ?? 0} reviews {g.category ? `(${g.category})` : ''} <A href={g.url}>[Maps]</A><div className="text-muted">{g.address}</div></span> : (s.gbpChecked ? 'No matching profile found' : null)],
+          ['Traffic tier', t.tier ? <span key="tt"><b>{t.tier}</b><div className="text-[12px] text-muted">{typeof t.evidence === 'string' ? t.evidence : ''}</div></span> : null],
+          ['Link rank (Common Crawl)', t.ccRank ? <span key="cc">{num(t.ccRank)} of {num(t.ccDomains)} domains{t.ccPercentile != null ? ` (top ${Math.round((100 - t.ccPercentile) * 10) / 10}%)` : ''}<div className="text-[12px] text-muted">How well other sites link to it (not a visit count)</div></span> : (t.ccInGraph === false ? 'No crawled site links to it' : null)],
+          ['Grok traffic estimate', t.grokEstimate ? <span key="ge">{num(t.grokEstimate.monthlyVisits3mAvg)} visits/month, 3-month average (estimate) <A href={t.grokEstimate.url}>[source]</A></span> : null],
+          ['Tranco rank', t.trancoRank ? `${num(t.trancoRank)} of the top 1M sites` : (t.tier ? 'not in the top 1M sites' : null)],
+          ['Archived days (12 mo)', t.waybackDays12m != null ? `${t.waybackDays12m} days${t.waybackDays3m != null ? `, ${t.waybackDays3m} in the last 3 months, active ${t.waybackMonths12m ?? 0} of 12 months` : ''}` : null],
+          ['Sitemap / blog', t.sitemapUrls != null ? `${t.sitemapUrls} pages, ${t.blogPosts ?? 0} blog posts${t.latestBlogPost ? `, newest ${t.latestBlogPost}` : ''}` : null],
+          ['Website', [site.platform, site.https === false && 'no SSL', site.mobileViewport === false && 'not mobile-ready', site.hasForm === false && 'no form', site.hasPhone === false && 'no phone', site.copyrightYear && `copyright ${site.copyrightYear}`].filter(Boolean).join(', ')],
+          ['Tags', tags.evidence],
+        ]} />
+      </Section>
+
+      <Section title="Lending activity and type">
+        <KV rows={[
+          ['Type', l.type ? <span key="ty">{nice(l.type)} <span className="text-muted">confidence {l.typeEvidence?.confidence ?? '-'} ({l.typeEvidence?.method || 'rules'})</span> {l.typeEvidence?.url && <A href={l.typeEvidence.url}>[evidence]</A>}</span> : null],
+          ['Products', (l.products || []).map(nice).join(', ')],
+          ['Recorded loans', act ? <span key="rl">{act.loans} in {act.period} ({act.scope || act.source}) <A href={act.url}>[source]</A></span> : null],
+          ['Last recorded loan', act?.lastLoan ? `${act.lastLoan}${act.daysSinceLastLoan != null ? ` (${act.daysSinceLastLoan} days ago)` : ''}${act.last90 != null ? `, ${act.last90} loans in the last 90 days` : ''}` : null],
+          ['Headquarters', l.hq?.address || [l.hq?.city, l.hq?.state].filter(Boolean).join(', ')],
+          ['Lends in', (l.lendsIn || []).join(', ')],
+        ]} />
+      </Section>
+
+      <Section title="Score reasons">
+        <ul className="ml-4 list-disc space-y-0.5 text-[12px]">
+          {(l.score?.reasons || []).map((r, i) => <li key={i} className={/^\+/.test(r) ? 'text-ok' : /^-|^C:/.test(r) ? 'text-bad' : 'text-body'}>{r}</li>)}
+        </ul>
+      </Section>
+
+      <Section title="Found in">
+        <ul className="ml-4 list-disc space-y-0.5 text-[12px]">
+          {(l.discoveredFrom || []).map((d, i) => <li key={i}>{nice(d.source)}{d.detail ? ` - ${d.detail}` : ''} <A href={d.url}>[link]</A></li>)}
+        </ul>
+      </Section>
+
+      {(l.notes || []).length > 0 && (
+        <Section title="Engine notes">
+          <ul className="ml-4 list-disc space-y-0.5 text-[12px] text-muted">{l.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+        </Section>
+      )}
+
+      <Section title="Raw record">
+        <Button variant="small" onClick={() => setRaw((v) => !v)}>{raw ? 'Hide' : 'Show'} all fields</Button>
+        {raw && <pre className="cl-scroll mt-2 max-h-[360px] overflow-auto whitespace-pre-wrap break-all rounded-input border border-line bg-bone p-2 text-[11px]">{JSON.stringify(l, null, 2)}</pre>}
+      </Section>
+      <p className="mt-4 text-[11px] text-muted">Run {lead.run_name || '-'} - first seen {dateTime(lead.first_seen)} - updated {dateTime(lead.updated_at)}</p>
+    </div>
+  )
+}
+
+const selectClass = 'rounded-input border border-ink/20 bg-card px-2.5 py-2 text-[13px]'
+
+export default function LenderLeads({ api }) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+  const [f, setF] = useState({ grade: 'AB', q: '', ads: 'any', owner: 'any', status: 'any', state: 'any', run: 'any' })
+  const [sort, setSort] = useState({ key: 'rank', dir: 1 })
+  const [open, setOpen] = useState(null)
+  const [exporting, setExporting] = useState(false)
+
+  const load = useCallback(() => {
+    api.lenderLeads().then((d) => { setData(d); setError(null) }).catch((e) => setError(e.message))
+  }, [api])
+  useEffect(() => { load() }, [load])
+
+  const leads = useMemo(() => data?.leads || [], [data])
+  const kpi = useMemo(() => leadKpis(leads), [leads])
+  const shown = useMemo(() => sortLeads(filterLeads(leads, f), sort.key, sort.dir), [leads, f, sort])
+  const states = useMemo(() => [...new Set(leads.flatMap((l) => [l.state, ...(l.lends_in || [])]).filter(Boolean))].sort(), [leads])
+  const runs = useMemo(() => [...new Set(leads.map((l) => l.run_name).filter(Boolean))].sort().reverse(), [leads])
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const sortBy = (key) => setSort((s) => ({ key, dir: s.key === key ? -s.dir : 1 }))
+  const onSaved = (id, saved) => setData((d) => ({ ...d, leads: d.leads.map((l) => (l.id === id ? { ...l, ...saved } : l)) }))
+
+  const exportCsv = async () => {
+    setExporting(true); setError(null)
+    try {
+      const { blob, name } = await api.exportLenderLeads(shown.map((l) => l.id))
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (e) { setError(e.message) } finally { setExporting(false) }
+  }
+
+  const th = (key, label, right) => (
+    <th className={`px-3 py-2.5 ${right ? 'text-right' : ''} ${key ? 'cursor-pointer select-none hover:text-ink' : ''}`} onClick={key ? () => sortBy(key) : undefined}>
+      {label}{sort.key === key ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}
+    </th>
+  )
+  const openLead = open && leads.find((l) => l.id === open)
+
+  return (
+    <Page title="Lender leads" subtitle="Private, hard-money and DSCR lenders found by the lender runs: owner, contacts and why they fit. Every fact links to its source."
+      actions={<Button variant="primary" loading={exporting} disabled={!shown.length} onClick={exportCsv}><Download size={14} aria-hidden /> Export CSV ({num(shown.length)})</Button>}>
+      {error && <ErrorBanner>{error}</ErrorBanner>}
+      {data && !data.configured && <ErrorBanner>The Lead Finder database is not configured on this server (LEADFINDER_DB_URL / LEADFINDER_DB_SECRET_KEY). Results are still in each run's CSV.</ErrorBanner>}
+
+      {leads.length > 0 && (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+          <StatTile label="Lenders" value={num(kpi.total)} sub={`${num(kpi.blocked)} blocked`} />
+          <StatTile label="Grade A" value={num(kpi.A)} />
+          <StatTile label="Grade B" value={num(kpi.B)} />
+          <StatTile label="A/B with owner" value={`${num(kpi.abWithOwner)} / ${num(kpi.ab)}`} sub={`${num(kpi.abOwnerConfirmed)} confirmed`} />
+          <StatTile label="A/B with phone" value={`${num(kpi.abWithPhone)} / ${num(kpi.ab)}`} />
+          <StatTile label="Worked" value={num(kpi.worked)} sub="sales status set" />
+        </div>
+      )}
+
+      <Card padded>
+        <div className="flex flex-wrap items-center gap-2">
+          {GRADE_FILTERS.map((g) => <Tab key={g.value} on={f.grade === g.value} onClick={() => setF({ ...f, grade: g.value })}>{g.label}</Tab>)}
+        </div>
+        <div className="mt-3 grid gap-2 md:grid-cols-6">
+          <input className={`${inputClass} md:col-span-2`} placeholder="Search company, owner, city, phone…" value={f.q} onChange={set('q')} />
+          <select className={selectClass} value={f.ads} onChange={set('ads')} aria-label="Google Ads">
+            <option value="any">Google Ads: any</option><option value="no">Not running ads</option><option value="yes">Running ads</option>
+          </select>
+          <select className={selectClass} value={f.owner} onChange={set('owner')} aria-label="Owner">
+            <option value="any">Owner: any</option><option value="found">Owner found</option><option value="confirmed">Owner confirmed</option>
+          </select>
+          <select className={selectClass} value={f.status} onChange={set('status')} aria-label="Sales status">
+            <option value="any">Sales status: any</option>
+            {SALES_STATUSES.map((st) => <option key={st.value} value={st.value}>{st.label}</option>)}
+          </select>
+          <div className="flex gap-2">
+            <select className={`${selectClass} min-w-0 flex-1`} value={f.state} onChange={set('state')} aria-label="State">
+              <option value="any">State: any</option>{states.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+            <select className={`${selectClass} min-w-0 flex-1`} value={f.run} onChange={set('run')} aria-label="Run">
+              <option value="any">Run: any</option>{runs.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </div>
+        </div>
+      </Card>
+
+      <div className="overflow-hidden rounded-[14px] border border-line bg-card">
+        {data == null ? <p className="px-5 py-4 text-[12px] text-muted">Loading…</p>
+          : !leads.length ? <Empty icon={Contact} title="No lender leads yet" hint="Start a run on the Lender runs page. Its lenders appear here when it finishes." />
+            : !shown.length ? <p className="px-5 py-4 text-[12px] text-muted">No lead matches these filters.</p>
+              : (
+                <div className="cl-scroll overflow-x-auto">
+                  <table className="w-full min-w-[1100px] text-left text-[13px]">
+                    <thead className="border-b border-line bg-bone">
+                      <tr className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+                        {th('rank', 'Grade')}{th('points', 'Pts', true)}{th('company', 'Company')}{th('owner', 'Owner')}{th(null, 'Phone')}{th(null, 'Email')}
+                        {th(null, 'Ads')}{th('reviews', 'Reviews', true)}{th('loans', 'Loans', true)}{th('last_loan', 'Last loan')}{th('state', 'HQ')}{th('research', 'Research', true)}{th('status', 'Sales')}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shown.map((l) => {
+                        const st = statusInfo(l.sales_status)
+                        return (
+                          <tr key={l.id} className="cursor-pointer border-b border-line align-top hover:bg-bone" onClick={() => setOpen(l.id)}>
+                            <td className="px-3 py-2.5">{l.blocked ? <Badge tone="bad">X</Badge> : <Badge tone={GRADE_TONE[l.grade]}>{l.grade}</Badge>}</td>
+                            <td className="px-3 py-2.5 text-right font-mono text-xs">{l.points}</td>
+                            <td className="px-3 py-2.5"><b className="text-ink">{l.company}</b><div className="text-[11px] text-muted">{l.domain}</div></td>
+                            <td className="px-3 py-2.5">{l.owner_name ? <>{l.owner_name} {l.owner_confirmed && <Badge tone="ok">confirmed</Badge>}<div className="text-[11px] text-muted">{l.owner_title}</div></> : <span className="text-muted">-</span>}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{l.phone || <span className="text-muted">-</span>}</td>
+                            <td className="px-3 py-2.5 text-[12px]">{l.email ? <>{l.email}<div><Badge tone={l.email === l.owner_email ? (EMAIL_TONE[l.owner_email_status] || 'neutral') : 'neutral'}>{l.email === l.owner_email ? `owner ${nice(l.owner_email_status)}` : 'business'}</Badge></div></> : <span className="text-muted">-</span>}</td>
+                            <td className="px-3 py-2.5">{l.google_ads || '-'}</td>
+                            <td className="px-3 py-2.5 text-right font-mono text-xs">{l.reviews ?? '-'}{l.rating ? <span className="text-muted"> ({l.rating})</span> : null}</td>
+                            <td className="px-3 py-2.5 text-right font-mono text-xs">{l.loans || ''}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{l.last_loan || ''}{l.loans_90d ? <div className="text-[11px] text-muted">{l.loans_90d} in 90d</div> : null}</td>
+                            <td className="px-3 py-2.5 text-[12px]">{[l.city, l.state].filter(Boolean).join(', ')}</td>
+                            <td className="px-3 py-2.5 text-right font-mono text-xs">{l.research_score != null ? `${l.research_score}%` : ''}</td>
+                            <td className="px-3 py-2.5"><Badge tone={STATUS_TONE[st.tone]}>{st.label}</Badge></td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+      </div>
+
+      {openLead && (
+        <Modal title={openLead.company} subtitle={openLead.owner_name ? `${openLead.owner_name}${openLead.owner_title ? `, ${openLead.owner_title}` : ''}` : 'Owner not found'} onClose={() => setOpen(null)} wide>
+          <LeadDetail key={openLead.id} api={api} id={openLead.id} onSaved={onSaved} />
+        </Modal>
+      )}
+    </Page>
+  )
+}

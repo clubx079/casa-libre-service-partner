@@ -1,0 +1,341 @@
+{
+ "took": 375,
+ "timed_out": false,
+ "_shards": {
+  "total": 50,
+  "successful": 50,
+  "skipped": 0,
+  "failed": 0
+ },
+ "hits": {
+  "total": {
+   "value": 17,
+   "relation": "eq"
+  },
+  "max_score": 19.326902,
+  "hits": [
+   {
+    "_index": "edgar_file",
+    "_id": "0001512803-24-000001:primary_doc.xml",
+    "_score": 19.326902,
+    "_source": {
+     "ciks": [
+      "0001512803"
+     ],
+     "period_ending": null,
+     "file_num": [
+      "021-263893"
+     ],
+     "display_names": [
+      "Rain City Capital, LLC  (CIK 0001512803)"
+     ],
+     "xsl": "xslFormDX01",
+     "schema_version": "X0708",
+     "sequence": 1,
+     "root_forms": [
+      "D"
+     ],
+     "file_date": "2024-12-04",
+     "biz_states": [
+      "WA"
+     ],
+     "sics": [],
+     "form": "D/A",
+     "adsh": "0001512803-24-000001",
+     "film_num": [
+      "241523978"
+     ],
+     "biz_locations": [
+      "Kirkland, WA"
+     ],
+     "file_type": "D/A",
+     "file_description": null,
+     "inc_states": [
+      "WA"
+     ],
+     "items": [
+      "06B"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001512803-26-000001:primary_doc.xml",
+    "_score": 19.253069,
+    "_source": {
+     "ciks": [
+      "0001512803"
+     ],
+     "period_ending": null,
+     "file_num": [
+      "021-263893"
+     ],
+     "display_names": [
+      "Rain City Capital, LLC  (CIK 0001512803)"
+     ],
+     "xsl": "xslFormDX01",
+     "schema_version": "X0708",
+     "sequence": 1,
+     "root_forms": [
+      "D"
+     ],
+     "file_date": "2026-11-24",
+     "biz_states": [
+      "WA"
+     ],
+     "sics": [],
+     "form": "D/A",
+     "adsh": "0001512803-26-000001",
+     "film_num": [
+      "261592646"
+     ],
+     "biz_locations": [
+      "Kirkland, WA"
+     ],
+     "file_type": "D/A",
+     "ma_i_individual": null,
+     "file_description": null,
+     "inc_states": [
+      "WA"
+     ],
+     "items": [
+      "06B"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001512803-25-000002:primary_doc.xml",
+    "_score": 19.25083,
+    "_source": {
+     "ciks": [
+      "0001512803"
+     ],
+     "period_ending": null,
+     "file_num": [
+      "021-263893"
+     ],
+     "display_names": [
+      "Rain City Capital, LLC  (CIK 0001512803)"
+     ],
+     "xsl": "xslFormDX01",
+     "schema_version": "X0708",
+     "sequence": 1,
+     "root_forms": [
+      "D"
+     ],
+     "file_date": "2025-11-26",
+     "biz_states": [
+      "WA"
+     ],
+     "sics": [],
+     "form": "D/A",
+     "adsh": "0001512803-25-000002",
+     "film_num": [
+      "251531076"
+     ],
+     "biz_locations": [
+      "Kirkland, WA"
+     ],
+     "file_type": "D/A",
+     "file_description": null,
+     "inc_states": [
+      "WA"
+     ],
+     "items": [
+      "06B"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001993805-24-000001:primary_doc.xml",
+    "_score": 18.982689,
+    "_source": {
+     "ciks": [
+      "0001993805"
+     ],
+     "period_ending": null,
+     "file_num": [
+      "021-492326"
+     ],
+     "display_names": [
+      "RAIN CITY SHORT-TERM INCOME FUND LLC  (CIK 0001993805)"
+     ],
+     "xsl": "xslFormDX01",
+     "schema_version": "X0708",
+     "sequence": 1,
+     "root_forms": [
+      "D"
+     ],
+     "file_date": "2024-04-29",
+     "biz_states": [
+      "WA"
+     ],
+     "sics": [],
+     "form": "D/A",
+     "adsh": "0001993805-24-000001",
+     "film_num": [
+      "24891798"
+     ],
+     "biz_locations": [
+      "Kirkland, WA"
+     ],
+     "file_type": "D/A",
+     "file_description": null,
+     "inc_states": [
+      "WA"
+     ],
+     "items": [
+      "06C"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001993805-23-000001:primary_doc.xml",
+    "_score": 18.95157,
+    "_source": {
+     "ciks": [
+      "0001993805"
+     ],
+     "period_ending": null,
+     "file_num": [
+      "021-492326"
+     ],
+     "display_names": [
+      "RAIN CITY SHORT-TERM INCOME FUND LLC  (CIK 0001993805)"
+     ],
+     "xsl": "xslFormDX01",
+     "schema_version": "X0708",
+     "sequence": 1,
+     "root_forms": [
+      "D"
+     ],
+     "file_date": "2023-09-18",
+     "biz_states": [
+      "WA"
+     ],
+     "sics": [],
+     "form": "D",
+     "adsh": "0001993805-23-000001",
+     "film_num": [
+      "231260587"
+     ],
+     "biz_locations": [
+      "Kirkland, WA"
+     ],
+     "file_type": "D",
+     "file_description": null,
+     "inc_states": [
+      "WA"
+     ],
+     "items": [
+      "06C"
+     ]
+    }
+   },
+   {
+    "_index": "edgar_file",
+    "_id": "0001993805-24-000002:primary_doc.xml",
+    "_score": 18.892145,
+    "_source": {
+     "ciks": [
+      "0001993805"
+     ],
+     "period_ending": null,
+     "file_num": [
+      "021-492326"
+     ],
+     "display_names": [
+      "RAIN CITY SHORT-TERM INCOME FUND LLC  (CIK 0001993805)"
+     ],
+     "xsl": "xslFormDX01",
+     "schema_version": "X0708",
+     "sequence": 1,
+     "root_forms": [
+      "D"
+     ],
+     "file_date": "2024-09-11",
+     "biz_states": [
+      "WA"
+     ],
+     "sics": [],
+     "form": "D/A",
+     "adsh": "0001993805-24-000002",
+     "film_num": [
+      "241292895"
+     ],
+     "biz_locations": [
+      "Kirkland, WA"
+     ],
+     "file_type": "D/A",
+     "file_description": null,
+     "inc_states": [
+      "WA"
+     ],
+     "items": [
+      "06C"
+     ]
+    }
+   }
+  ]
+ },
+ "query": {
+  "_source": {
+   "exclude": [
+    "doc_text"
+   ]
+  },
+  "query": {
+   "bool": {
+    "must": [
+     {
+      "match_phrase": {
+       "doc_text": "Rain City Capital"
+      }
+     }
+    ],
+    "must_not": [],
+    "should": [],
+    "filter": [
+     {
+      "terms": {
+       "root_forms": [
+        "D"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "from": 0,
+  "size": 100,
+  "aggregations": {
+   "form_filter": {
+    "terms": {
+     "field": "root_forms",
+     "size": 30
+    }
+   },
+   "entity_filter": {
+    "terms": {
+     "field": "display_names.raw",
+     "size": 30
+    }
+   },
+   "sic_filter": {
+    "terms": {
+     "field": "sics",
+     "size": 30
+    }
+   },
+   "biz_states_filter": {
+    "terms": {
+     "field": "biz_states",
+     "size": 30
+    }
+   }
+  }
+ }
+}

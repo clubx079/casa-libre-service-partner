@@ -1,0 +1,12 @@
+**/node_modules
+client/dist
+server/.env*
+!server/.env.example
+server/data
+server/data-test
+server/cache
+server/py/.venv
+runs
+scratch
+.git
+*.log

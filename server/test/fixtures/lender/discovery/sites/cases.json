@@ -1,0 +1,85 @@
+[
+  {
+    "company": "Texas Funding",
+    "files": [
+      "texfunding-home.html",
+      "texfunding-hml.html"
+    ],
+    "expect": "direct_lender"
+  },
+  {
+    "company": "M&M Private Lending",
+    "files": [
+      "mmpl-home.html",
+      "mmpl-hml.html"
+    ],
+    "expect": "direct_lender",
+    "note": "nav says 'Mortgage Brokers' (audience) - must not read as a broker"
+  },
+  {
+    "company": "Domus Lending Group",
+    "files": [
+      "domus-home.html"
+    ],
+    "expect": "direct_lender"
+  },
+  {
+    "company": "Kiavi",
+    "files": [
+      "kiavi-home.html",
+      "kiavi-broker.html"
+    ],
+    "expect": "direct_lender",
+    "note": "broker program page"
+  },
+  {
+    "company": "Soviero Capital",
+    "files": [
+      "soviero-home.html"
+    ],
+    "expect": "direct_lender",
+    "note": "fund model: invest with us + borrow from us",
+    "rulesMaySayUnsure": true
+  },
+  {
+    "company": "SRP Lending",
+    "files": [
+      "srp-home.html",
+      "srp-about.html"
+    ],
+    "expect": "direct_lender"
+  },
+  {
+    "company": "Bay Mountain Capital",
+    "files": [
+      "baymountain-home.html",
+      "baymountain-rpml.html"
+    ],
+    "expect": "direct_lender",
+    "rulesMaySayUnsure": true
+  },
+  {
+    "company": "PenFed",
+    "files": [
+      "penfed-home.html"
+    ],
+    "expect": "credit_union",
+    "note": "name has no 'credit union'; footer NCUA line + member wording"
+  },
+  {
+    "company": "Seacoast",
+    "files": [
+      "seacoast-home.html"
+    ],
+    "expect": "bank"
+  },
+  {
+    "company": "ReProp Financial",
+    "files": [
+      "reprop-home.html",
+      "reprop-team.html"
+    ],
+    "expect": "direct_lender",
+    "note": "team bio mentions serving on a credit union board - must not read as a credit union"
+  }
+]

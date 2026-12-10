@@ -1,0 +1,22 @@
+node_modules/
+client/dist/
+server/data/
+server/data-test/
+server/.env
+scratch/
+node_modules/
+**/node_modules/
+server/data/
+server/data-test/
+server/py/.venv/
+scratch/
+server/.env
+*.log
+runs/
+server/cache/
+# every env file except the template (backups like .env.bak-* included)
+server/.env*
+!server/.env.example
+.env
+.env.*
+!.env.example

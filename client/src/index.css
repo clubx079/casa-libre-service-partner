@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+/* Design tokens from brand.md §10 */
+@theme {
+  --color-ink: #111111;
+  --color-paper: #F9F4EE;
+  --color-bone: #FAF7F1;
+  --color-card: #FFFFFF;
+  --color-line: #E7E1D6;
+  --color-selected: #F1ECE2;
+  --color-body: #3A3A37;
+  --color-secondary: #6B6862;
+  --color-muted: #9C978C;
+
+  --color-ok: #0F6E56;
+  --color-ok-bg: #E4F1E9;
+  --color-warn: #8A5A12;
+  --color-warn-bg: #F5EAD5;
+  --color-info: #2A5B8A;
+  --color-info-bg: #E1ECF5;
+  --color-bad: #B23A3A;
+  --color-bad-bg: #F6E4E1;
+  --color-err: #8A2B16;
+  --color-err-bg: #FBEDE9;
+  --color-banner: #EEF3FB;
+  --color-banner-line: #CFDCF0;
+
+  --font-sans: "Space Grotesk", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --font-serif: "Instrument Serif", serif;
+
+  --shadow-hard: 5px 5px 0 #111111;
+  --shadow-hard-sm: 4px 4px 0 #111111;
+  --shadow-hard-soft: 4px 4px 0 rgba(17, 17, 17, 0.2);
+
+  --radius-pill: 999px;
+  --radius-card: 20px;
+  --radius-input: 14px;
+
+  --tracking-head: -0.03em;
+  --tracking-label: 0.12em;
+}
+
+/* Base styles live in the base layer so Tailwind utilities (text-paper etc.) win. */
+@layer base {
+  html, body { padding: 0; margin: 0; }
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-decoration: none; }
+  :focus-visible { outline: 2px solid #111111; outline-offset: 2px; }
+  /* Inputs show focus by darkening their border, no ring (brand.md §6.4). */
+  input:focus-visible, textarea:focus-visible, select:focus-visible { outline: none; }
+}
+
+.cl-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.cl-scroll::-webkit-scrollbar-thumb { background: rgba(17, 17, 17, .15); border-radius: 999px; }
+
+@keyframes cl-spin { to { transform: rotate(360deg); } }
+.cl-spin { animation: cl-spin .7s linear infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cl-spin { animation: none; }
+  * { transition: none !important; }
+}

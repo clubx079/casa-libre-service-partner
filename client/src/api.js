@@ -1,0 +1,85 @@
+// API client. Two separate sessions can exist side by side: the super admin and a workspace user.
+
+const KEYS = { admin: 'leadgen.admin', user: 'leadgen.user' }
+
+export const session = {
+  get(kind) {
+    try { return JSON.parse(localStorage.getItem(KEYS[kind]) || 'null') } catch { return null }
+  },
+  set(kind, value) {
+    try { localStorage.setItem(KEYS[kind], JSON.stringify(value)) } catch { /* storage blocked */ }
+  },
+  clear(kind) {
+    try { localStorage.removeItem(KEYS[kind]) } catch { /* storage blocked */ }
+  },
+}
+
+export class ApiError extends Error {
+  constructor(message, status) { super(message); this.status = status }
+}
+
+async function request(path, { token, method = 'GET', body } = {}) {
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, res.status)
+  return data
+}
+
+export const login = (kind, email, password) => request('/auth/login', { method: 'POST', body: { kind, email, password } })
+
+export function adminApi(token) {
+  const r = (path, opts) => request(`/admin${path}`, { ...opts, token })
+  return {
+    system: () => r('/system'),
+    workspaces: () => r('/workspaces'),
+    workspace: (uuid) => r(`/workspaces/${uuid}`),
+    createWorkspace: (body) => r('/workspaces', { method: 'POST', body }),
+    updateWorkspace: (uuid, body) => r(`/workspaces/${uuid}`, { method: 'PATCH', body }),
+    resetPassword: (uuid) => r(`/workspaces/${uuid}/reset-password`, { method: 'POST' }),
+    deleteWorkspace: (uuid) => r(`/workspaces/${uuid}`, { method: 'DELETE' }),
+  }
+}
+
+/** Everything under /api/workspaces/:uuid. */
+export function workspaceApi(uuid, token) {
+  const base = `/workspaces/${uuid}`
+  const r = (path, opts) => request(`${base}${path}`, { ...opts, token })
+  return {
+    info: () => r(''),
+    jobs: () => r('/jobs'),
+    job: (id) => r(`/jobs/${id}`),
+    leads: (id) => r(`/jobs/${id}/leads`),
+    createJob: (body) => r('/jobs', { method: 'POST', body }),
+    cancel: (id) => r(`/jobs/${id}/cancel`, { method: 'POST' }),
+    remove: (id) => r(`/jobs/${id}`, { method: 'DELETE' }),
+    exportUrl: (id) => `/api${base}/jobs/${id}/export.csv?token=${encodeURIComponent(token)}`,
+    events: (id) => new EventSource(`/api${base}/jobs/${id}/events?token=${encodeURIComponent(token)}`),
+    users: () => r('/users'),
+    addUser: (body) => r('/users', { method: 'POST', body }),
+    resetUserPassword: (id) => r(`/users/${id}/reset-password`, { method: 'POST' }),
+    removeUser: (id) => r(`/users/${id}`, { method: 'DELETE' }),
+    // Lender lead engine runs
+    lenderJobs: () => r('/lender/jobs'),
+    lenderJob: (id) => r(`/lender/jobs/${id}`),
+    createLenderJob: (body) => r('/lender/jobs', { method: 'POST', body }),
+    cancelLender: (id) => r(`/lender/jobs/${id}/cancel`, { method: 'POST' }),
+    lenderGrokImport: (id, answer) => r(`/lender/jobs/${id}/grok-import`, { method: 'POST', body: { answer } }),
+    lenderFileUrl: (id, file) => `/api${base}/lender/jobs/${id}/${file}?token=${encodeURIComponent(token)}`,
+    lenderSync: (id) => r(`/lender/jobs/${id}/sync`, { method: 'POST' }),
+    // Lender leads (Lead Finder DB, this workspace)
+    lenderLeads: () => r('/lender/leads'),
+    lenderLead: (id) => r(`/lender/leads/${encodeURIComponent(id)}`),
+    saveLenderLead: (id, body) => r(`/lender/leads/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
+    exportLenderLeads: async (ids) => {
+      const res = await fetch(`/api${base}/lender/leads/export`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ ids }),
+      })
+      if (!res.ok) { const d = await res.json().catch(() => ({})); throw new ApiError(d.error || `Export failed (${res.status})`, res.status) }
+      return { blob: await res.blob(), name: (res.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'lender-leads.csv' }
+    },
+  }
+}
