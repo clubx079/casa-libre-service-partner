@@ -9,6 +9,21 @@ export const LIST_COLUMNS = [
   'loans', 'last_loan', 'loans_90d', 'why_fit', 'research_score', 'sales_status', 'sales_note', 'sales_updated_at',
   'sales_updated_by', 'first_seen', 'updated_at',
 ];
+// Added by sql/006 (visit estimate, marketing verdict, WhatsApp). The list falls back to LIST_COLUMNS until it is run.
+export const EXTRA_LIST_COLUMNS = ['visit_band', 'marketing', 'whatsapp'];
+
+// How complete a lead's contact data is, for the 'Data' column and the default order (most complete +
+// most confirmed first). have/of = fields present; confirmed = facts proven by a second source or a mailbox check.
+export const COMPLETENESS_FIELDS = [
+  ['owner', (l) => l.owner_name], ['owner email', (l) => l.owner_email], ['owner phone', (l) => l.owner_phone],
+  ['owner LinkedIn', (l) => l.owner_linkedin], ['phone', (l) => l.phone], ['email', (l) => l.email],
+  ['reviews', (l) => l.reviews != null], ['traffic', (l) => l.traffic_tier], ['loans', (l) => l.loans > 0],
+];
+export function completeness(l) {
+  const missing = COMPLETENESS_FIELDS.filter(([, f]) => !f(l)).map(([k]) => k);
+  const confirmed = (l.owner_confirmed ? 1 : 0) + (l.owner_email_status === 'verified' ? 1 : 0) + (l.whatsapp ? 1 : 0);
+  return { have: COMPLETENESS_FIELDS.length - missing.length, of: COMPLETENESS_FIELDS.length, confirmed, missing };
+}
 
 // What the sales team marks after a call. 'new' = not worked yet.
 export const SALES_STATUSES = [
@@ -73,6 +88,7 @@ export function sortLeads(rows, key = 'rank', dir = 1) {
       case 'state': return l.state || '~';
       case 'status': return str(l.sales_status || 'new');
       case 'research': return -(l.research_score ?? -1);
+      case 'complete': { const c = completeness(l); return [-(c.have + 2 * c.confirmed), GRADE_ORDER[l.grade] ?? 3, -(l.points ?? -999)]; }
       default: return [GRADE_ORDER[l.grade] ?? 3, -(l.points ?? -999), str(l.company).toLowerCase()];
     }
   };

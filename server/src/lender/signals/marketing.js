@@ -53,7 +53,8 @@ export function marketingSummary(signals = {}, R = MARKETING_RULES) {
 
   // Search ads: Google Ads (Transparency Center / site tag), or the lender's own ad seen in the free search results (Bing / DuckDuckGo).
   const sponsored = Boolean(org?.sponsoredSeen);
-  const paidSearch = g.running === true || sponsored ? true : g.running ?? null;
+  const dfs = signals.dataforseo?.ok ? signals.dataforseo : null; // DataForSEO: keywords bid on in Google Ads
+  const paidSearch = g.running === true || sponsored || dfs?.runningGoogleAds ? true : g.running ?? null;
   if (sponsored) ev.push(`its own search ad seen in free search results (${org.sponsoredQueries.slice(0, 2).join(', ')})`);
   if (g.running === true) ev.push(`Google Ads running${g.adCount != null ? ` (${g.adCount} ads${g.liveAds30d != null ? `, ${g.liveAds30dAtLeast ? 'at least ' : ''}${g.liveAds30d} live in 30 days` : ''})` : ''}`);
   else if (g.running === false) ev.push(g.recentlyRan ? `no Google Ads in the last 30 days (ran before, last ${g.lastShown})` : 'no Google Ads');

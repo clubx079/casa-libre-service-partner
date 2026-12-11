@@ -14,6 +14,10 @@ import LenderLeads from './pages/LenderLeads.jsx'
 import AdminWorkspaces from './pages/AdminWorkspaces.jsx'
 import AdminWorkspace from './pages/AdminWorkspace.jsx'
 import Setup from './pages/Setup.jsx'
+import EmailPages from './pages/email/index.jsx'
+import { emailNav, emailPage } from './pages/email/nav.js'
+import { PRODUCTS, lastProduct, productHome, productOfPath, rememberProduct } from './pages/email/store.js'
+import ProductSwitcher from './components/ProductSwitcher.jsx'
 
 export default function App() {
   const path = usePath()
@@ -30,7 +34,7 @@ export default function App() {
 function Home() {
   useEffect(() => {
     const user = session.get('user')
-    if (user) navigate(`/workspaces/${user.workspaceUuid}/new`, { replace: true })
+    if (user) navigate(productHome(lastProduct(), user.workspaceUuid), { replace: true })
     else if (session.get('admin')) navigate('/admin/workspaces', { replace: true })
     else navigate('/login', { replace: true })
   }, [])
@@ -39,7 +43,10 @@ function Home() {
 
 // ---------- shell ----------
 
-function Shell({ nav, active, header, footer, children }) {
+const Brand = () => <>LeadGen <span className="font-serif text-[22px] font-normal italic">Leads</span></>
+
+// brand: replaces the sidebar's top block (the workspace uses the product switcher); title: the phone header text.
+function Shell({ nav, active, header, footer, brand, title, children }) {
   // The mobile menu is "open at" a path, so it closes by itself after navigating.
   const path = usePath()
   const [openAt, setOpenAt] = useState(null)
@@ -51,11 +58,11 @@ function Shell({ nav, active, header, footer, children }) {
       {open && <div className="fixed inset-0 z-[90] bg-ink/30 backdrop-blur-sm lg:hidden" onClick={() => setOpen(false)} />}
 
       <aside className={`fixed inset-y-0 left-0 z-[100] flex w-[248px] flex-col border-r border-ink/12 bg-card transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
-        <div className="flex h-[68px] shrink-0 items-center border-b border-ink/10 px-5">
-          <a href="/" className="text-[20px] font-bold tracking-head">
-            LeadGen <span className="font-serif text-[22px] font-normal italic">Leads</span>
-          </a>
-        </div>
+        {brand || (
+          <div className="flex h-[68px] shrink-0 items-center border-b border-ink/10 px-5">
+            <a href="/" className="text-[20px] font-bold tracking-head"><Brand /></a>
+          </div>
+        )}
         {header}
         <nav className="cl-scroll flex flex-1 flex-col gap-1 overflow-y-auto p-3" aria-label="Main">
           {nav.map((item) => item.label ? (
@@ -81,7 +88,7 @@ function Shell({ nav, active, header, footer, children }) {
             className="flex h-9 w-9 items-center justify-center rounded-pill border border-ink/20">
             <Menu size={16} />
           </button>
-          <span className="text-[16px] font-bold tracking-head">LeadGen <span className="font-serif font-normal italic">Leads</span></span>
+          <span className="text-[16px] font-bold tracking-head">{title || <>LeadGen <span className="font-serif font-normal italic">Leads</span></>}</span>
         </div>
         <main className="px-5 py-8 md:px-8">{children}</main>
       </div>
@@ -159,7 +166,9 @@ function WorkspaceArea({ uuid, path }) {
   const [info, setInfo] = useState(null)
   const [jobs, setJobs] = useState(null)
   const [error, setError] = useState(null)
+  const [denied, setDenied] = useState(false)
   const base = `/workspaces/${uuid}`
+  const product = productOfPath(path)
 
   const logout = useCallback(() => {
     if (auth?.kind === 'admin') navigate('/admin/workspaces')
@@ -168,7 +177,7 @@ function WorkspaceArea({ uuid, path }) {
 
   const handle = useCallback((e) => {
     if (e?.status === 401) logout()
-    else if (e?.status === 403 || e?.status === 404) setError("This workspace doesn't exist or you don't have access to it.")
+    else if (e?.status === 403 || e?.status === 404) { setDenied(true); setError("This workspace doesn't exist or you don't have access to it.") }
     else setError("Couldn't reach the lead server. Check that it's running, then reload.")
   }, [logout])
 
@@ -184,13 +193,15 @@ function WorkspaceArea({ uuid, path }) {
     return () => clearInterval(t)
   }, [refresh]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { if (path === base || path === `${base}/`) navigate(`${base}/new`, { replace: true }) }, [path, base])
+  useEffect(() => { if (path === base || path === `${base}/`) navigate(productHome(lastProduct(), uuid), { replace: true }) }, [path, base, uuid])
+  // Remember the product in use and the last page in it, so the switcher and the next visit open there.
+  useEffect(() => { if (path !== base && path !== `${base}/`) rememberProduct(productOfPath(path), uuid, path) }, [path, base, uuid])
   if (!auth) return null
 
   const job = match('/workspaces/:uuid/searches/:id', path)
-  const page = job ? 'searches' : path.split('/')[3] || 'new'
+  const page = product === 'email' ? emailPage(path) : job ? 'searches' : path.split('/')[3] || 'new'
   const running = jobs?.filter((j) => j.status === 'running' || j.status === 'queued').length || 0
-  const nav = [
+  const nav = product === 'email' ? emailNav(base) : [
     { section: 'Workspace' },
     { key: 'new', href: `${base}/new`, label: 'New search', icon: Search },
     { key: 'searches', href: `${base}/searches`, label: 'Searches', icon: History, badge: running },
@@ -209,11 +220,13 @@ function WorkspaceArea({ uuid, path }) {
   const props = { api, base, info, jobs, refresh }
 
   return (
-    <Shell nav={nav} active={page} header={header}
+    <Shell nav={nav} active={page} header={header} title={PRODUCTS[product]}
+      brand={<ProductSwitcher product={product} uuid={uuid} />}
       footer={<AccountFooter email={auth.email} role={role} onLogout={logout}
         extra={auth.kind === 'admin' && <a href="/admin/workspaces" className="mb-1 block rounded-input px-3.5 py-2 text-[12px] font-medium text-ink/60 underline underline-offset-2 hover:bg-ink/5">← Back to admin portal</a>} />}>
       {error && <div className="mb-5"><ErrorBanner>{error}</ErrorBanner></div>}
-      {!info ? (!error && <p className="text-[12px] text-muted">Loading…</p>)
+      {product === 'email' ? (!denied && <EmailPages uuid={uuid} base={base} path={path} />)
+        : !info ? (!error && <p className="text-[12px] text-muted">Loading…</p>)
         : job ? <JobDetail key={job.id} id={job.id} {...props} />
           : page === 'searches' ? <Searches {...props} />
             : page === 'users' ? <Users {...props} />

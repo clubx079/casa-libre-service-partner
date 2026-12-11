@@ -12,6 +12,7 @@ import { findGbp } from './gbp.js';
 import { collectTraffic } from './traffic.js';
 import { collectOrganic } from './organic.js';
 import { marketingSummary } from './marketing.js';
+import { lookupDataForSeo, dataForSeoConfigured, dataForSeoEvidence } from './dataforseo.js';
 import { trace, clearTrace, TOOLS } from '../trace.js';
 
 export { analyzeSite } from './site.js';
@@ -167,6 +168,14 @@ export async function collectSignals(lender, opts = {}) {
     else {
       T('traffic', layer, TOOLS.search, o.rankingQueries > 0 ? 'found' : 'none', `${o.evidence}; ${o.queries.map((q) => `"${q.q}": ${!q.checked ? 'not checked' : q.rank ? `#${q.rank}` : `not in top ${q.results}`}`).join('; ')} [${o.engine}]`);
     }
+  }
+
+  // 6b. DataForSEO (paid, approved): Google traffic estimate, Google Ads keywords, top keywords. Only when configured.
+  if (!skip.has('dataforseo') && domain && site.reachable !== false && dataForSeoConfigured()) {
+    const d = await step('dataforseo', () => lookupDataForSeo(domain));
+    const layer = 'DataForSEO (Google traffic, Google Ads, keywords)';
+    if (d?.ok) { lender.signals.dataforseo = d; T('traffic', layer, TOOLS.fetch, 'found', dataForSeoEvidence(d), 'https://app.dataforseo.com/'); }
+    else if (d) T('traffic', layer, TOOLS.fetch, d.skipped ? 'skipped' : 'failed', d.skipped || d.error || 'no answer');
   }
 
   // 7. one marketing summary (pure, from the signals above + Grok's Meta ads answer when present)

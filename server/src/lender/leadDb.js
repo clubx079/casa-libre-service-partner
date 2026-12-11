@@ -7,7 +7,7 @@
 import path from 'node:path';
 import { loadState, rankLenders, dialerFields, CSV_COLUMNS, realOwnerEmail, withoutGuesses } from './export.js';
 import { researchCompleteness } from './research.js';
-import { LIST_COLUMNS, validStatus } from './leadView.js';
+import { LIST_COLUMNS, EXTRA_LIST_COLUMNS, validStatus } from './leadView.js';
 import { mergeMissing } from './importCsv.js';
 import { pickBatch, nextBatchId, availableByTimezone, BATCH_GRADES, BATCH_SIZE } from './reps.js';
 import { carryGrokActivity, mergeGrokActivity } from './grokActivity.js';
@@ -43,6 +43,10 @@ export function leadDbSettings(env = process.env) {
   return url && key ? { url, key } : null;
 }
 export const leadDbConfigured = (env = process.env) => Boolean(leadDbSettings(env));
+
+// sql/006 not run yet -> the extra list columns are left out of writes and the list (checked once per process).
+let extrasMissing = false;
+const withoutExtras = (row) => { const o = { ...row }; for (const k of EXTRA_LIST_COLUMNS) delete o[k]; return o; };
 
 export class LeadDbError extends Error {
   constructor(message, status = 500) { super(message); this.status = status; }
@@ -110,10 +114,13 @@ export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null,
     city: l.hq?.city || null,
     state: l.hq?.state || null,
     lends_in: Array.isArray(l.lendsIn) ? l.lendsIn : [],
-    google_ads: adsText(l.signals?.googleAds),
+    google_ads: l.signals?.dataforseo?.runningGoogleAds ? 'yes' : adsText(l.signals?.googleAds) ?? (l.signals?.dataforseo?.ok ? 'no' : null),
     reviews: int(l.signals?.gbp?.reviews),
     rating: num(l.signals?.gbp?.rating),
     traffic_tier: l.signals?.traffic?.tier || null,
+    visit_band: l.signals?.dataforseo?.ok ? `${l.signals.dataforseo.organicTraffic.toLocaleString('en-US')} (Google, DataForSEO)` : l.signals?.traffic?.visitBand || null,
+    marketing: l.signals?.marketing?.verdict || null,
+    whatsapp: l.contacts?.owner?.whatsapp?.e164 || l.contacts?.owner?.whatsapp?.value || l.contacts?.business?.whatsapp?.[0]?.e164 || l.contacts?.business?.whatsapp?.[0]?.value || null,
     loans: int(l.activity?.loans),
     last_loan: day(l.activity?.lastLoan),
     loans_90d: int(l.activity?.last90),
@@ -167,7 +174,14 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
     async upsert({ run, rows }) {
       await call('lender_lead_runs?on_conflict=workspace_uuid,name', { method: 'POST', body: [run], prefer: 'resolution=merge-duplicates,return=minimal' });
       for (let i = 0; i < rows.length; i += 50) {
-        await call('lender_leads?on_conflict=workspace_uuid,id', { method: 'POST', body: rows.slice(i, i + 50), prefer: 'resolution=merge-duplicates,return=minimal' });
+        const part = rows.slice(i, i + 50);
+        const send = (body) => call('lender_leads?on_conflict=workspace_uuid,id', { method: 'POST', body, prefer: 'resolution=merge-duplicates,return=minimal' });
+        // Before sql/006 the extra list columns do not exist: send the rows without them instead of failing the sync.
+        if (extrasMissing) { await send(part.map(withoutExtras)); continue; }
+        try { await send(part); } catch (e) {
+          if (e.status !== 503) throw e;
+          extrasMissing = true; await send(part.map(withoutExtras));
+        }
       }
       return { lenders: rows.length };
     },
@@ -310,7 +324,11 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
 
     async list(workspaceUuid) {
       const [leads, runs] = await Promise.all([
-        call(`lender_leads?select=${LIST_COLUMNS.join(',')}&${ws(workspaceUuid)}&order=grade.asc.nullslast,points.desc.nullslast&limit=10000`),
+        (async () => {
+          const q2 = (cols) => call(`lender_leads?select=${cols.join(',')}&${ws(workspaceUuid)}&order=grade.asc.nullslast,points.desc.nullslast&limit=10000`);
+          if (!extrasMissing) { try { return await q2([...LIST_COLUMNS, ...EXTRA_LIST_COLUMNS]); } catch (e) { if (e.status !== 503) throw e; extrasMissing = true; } }
+          return q2(LIST_COLUMNS);
+        })(),
         call(`lender_lead_runs?select=name,job_id,run_at,states,lenders,grade_a,grade_b,grade_c,blocked,synced_at&${ws(workspaceUuid)}&order=synced_at.desc`),
       ]);
       return { leads: leads || [], runs: runs || [] };
