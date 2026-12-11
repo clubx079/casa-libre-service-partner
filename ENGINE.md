@@ -66,17 +66,18 @@ become `lender.notes.push('<stage>: <why>')`.
   blocked: null | 'big_lender'|'bank'|'credit_union'|'not_lender'|'duplicate',
   activity: { loans, period, source, url } | null,
   signals: {
-    googleAds:  { running: true|false|null, evidence, url },     // Ads Transparency + brand search + AW- tag
+    googleAds:  { running: true|false|null, evidence, url, adCount, liveAds30d, liveAds30dAtLeast },  // Ads Transparency + AW- tag; liveAds30d = ads last shown within 30 days
     tags:       { googleAds, ga4, gtm, metaPixel, linkedinInsight, other: [] },
     gbp:        { rating, reviews, url, name } | null,
-    traffic:    { tier: 'none'|'low'|'medium'|'high'|null, evidence },
-    site:       { reachable, https, hasPhone, hasForm, hasApply, copyrightYear, platform, issues: [] },
+    traffic:    { tier: 'none'|'low'|'medium'|'high'|null, evidence, sitemapUrls, sitemapLastmod, ... },
+    site:       { reachable, https, hasPhone, hasForm, hasApply, copyrightYear, platform, loadSeconds, llmsTxt, llmsTxtUrl, phones: [], issues: [] },
   },
   score: { grade: 'A'|'B'|'C'|null, points, reasons: [], whyFit },
+  pitch: { opener, gaps: [{ key, fact, offer, source, url }] },   // only observed gaps (pitch.js); CSV pitch_opener / pitch_gaps
   decisionMaker: null | { name, firstName, lastName, title, sources: [{ source, url }], confirmed: bool },
   people: [{ name, title, sources: [{ source, url }] }],
   contacts: {
-    business: { emails: [{ value, source, url, status }], phones: [{ value, e164, type, source, url }], whatsapp: [] },
+    business: { emails: [{ value, source, url, status }], phones: [{ value, e164, type: 'mobile'(labelled cell/text on the page)|'toll_free'|'unknown', source, url }], whatsapp: [] },
     owner: { email: null | { value, status: 'verified'|'risky'|'catch_all'|'guess'|'invalid'|'unknown', source, url },
              phone: null | { value, e164, source, url } },
   },
@@ -84,6 +85,12 @@ become `lender.notes.push('<stage>: <why>')`.
   socials: { instagram, facebook, x, youtube, tiktok },
   grok: null | { checkedAt, runId, findings: {}, sources: [] },
   notes: [], stages: { discover, qualify, signals, score, people, contacts, grok },   // ISO time each stage ran
+  // Optional (rep outputs + imported hand research, lender/reps.js + lender/importCsv.js):
+  leadSource: 'airosofts_db' | 'rep_sourced',            // missing = 'airosofts_db'
+  pitch: null | { opener, gaps: [string], source },      // call-sheet opener + numbered "what to pitch"
+  compliance: null | { dncStatus: 'not_scrubbed'|..., callCompliance, emailOptOut },
+  manualResearch: { [sourceTag]: { leadId, fitScore, fitReason, activityEvidence, nmlsId, size, website, googleAds, sourceUrls, ... } },
+  imports: [{ source, ref, at, fields, record }],          // in the DB only: re-applied on every run re-sync
 }
 ```
 
@@ -105,6 +112,7 @@ decision maker AND the result headline names the company) AND the Grok bot (or a
 A = actively lending (activity or clear direct-lender site) + not running Google Ads + few Google reviews
 (< ~50) + weak/basic site or low traffic + decision maker found with a usable contact.
 C = big / heavy marketing / no decision maker / no contact. B = in between.
+Live Google Ads (Transparency Center, last 30 days): any live ads = at most B; 10+ live ads = C (already markets heavily).
 
 ## Output (D)
 

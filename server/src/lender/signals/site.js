@@ -3,12 +3,17 @@
 // analyzeSite() is pure and unit-tested on saved pages.
 import * as cheerio from 'cheerio';
 import { renderPage } from '../../browser.js';
-import { extractPhones, pageText } from '../../extract.js';
+import { pageText } from '../../extract.js';
+import { pagePhones } from '../contacts/phones.js';
+import { parseRobots, robotsAllows } from '../sources/fetch.js';
 import { fetchText, cached, net } from './cache.js';
+import { SLOW_SECONDS } from '../pitch.js';
 
 const BLOCK_PAGE = /your access to this site has been limited|attention required! \| cloudflare|<title>\s*just a moment|access denied|request unsuccessful\. incapsula|checking your browser|verify you are (a )?human|ddos protection by|sucuri website firewall|are you a robot|<title>\s*403 forbidden/i;
 // Parked / for-sale / ad-feed landers (the domain does not host a real business site).
 export const PARKED = /this domain (is|may be) for sale|buy this domain|domain is parked|domain may be for sale|parkingcrew|sedoparking|sedo\.com\/search|bodis\.com|parklogic|above\.com\/marketplace|hugedomains\.com|afternic\.com|dan\.com\/buy-domain|findresultsquick\.com|cdn-fileserver\.com\/bping|searchhounds|godaddy\.com\/domainsearch|domainmarket\.com|undeveloped\.com/i;
+
+export { SLOW_SECONDS };
 
 const textLen = (html) => String(html || '').replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<[^>]+>/gi, ' ').replace(/\s+/g, ' ').length;
 
@@ -30,11 +35,11 @@ export async function render(url) {
 export async function loadPage(url, { allowRender = true } = {}) {
   const r = await fetchText(url, { ns: 'site', maxAgeDays: 7 });
   const isHtml = !r.contentType || /html|xml|text/i.test(r.contentType);
-  let page = { url: r.url, requested: url, status: r.status, html: isHtml ? r.body : '', rendered: false, error: r.error };
+  let page = { url: r.url, requested: url, status: r.status, html: isHtml ? r.body : '', rendered: false, error: r.error, loadMs: r.ms ?? null };
   const blocked = page.html && BLOCK_PAGE.test(page.html.slice(0, 30000));
   if (allowRender && (r.status === 0 || r.status === 403 || r.status === 429 || r.status >= 500 || blocked || (r.status === 200 && textLen(page.html) < 600))) {
     const rr = await render(url);
-    if (rr?.html && !BLOCK_PAGE.test(rr.html.slice(0, 30000))) page = { url: rr.url, requested: url, status: 200, html: rr.html, rendered: true, error: null, staticStatus: r.status };
+    if (rr?.html && !BLOCK_PAGE.test(rr.html.slice(0, 30000))) page = { url: rr.url, requested: url, status: 200, html: rr.html, rendered: true, error: null, staticStatus: r.status, loadMs: r.status === 200 ? r.ms ?? null : null };
     else if (blocked) page.blocked = true;
   }
   return page;
@@ -186,7 +191,8 @@ export function analyzeSite({ pages = [], tried = [] } = {}, { now = new Date() 
   const phones = [];
   for (const p of ok) {
     const $ = cheerio.load(p.html);
-    for (const ph of extractPhones($, pageText(p.html), 'US')) if (!phones.some((x) => x.e164 === ph.e164)) phones.push({ e164: ph.e164, display: ph.display, source: ph.source, url: p.url });
+    // Same rules as the contacts stage: tel links, schema.org, text; no fax / agency / hotline numbers.
+    for (const ph of pagePhones({ html: p.html, url: p.url })) if (!phones.some((x) => x.e164 === ph.e164)) phones.push({ e164: ph.e164, display: ph.value, type: ph.type, source: ph.how, url: p.url });
   }
   const homeText = pageText(home.html);
   const $h = cheerio.load(home.html);
@@ -200,6 +206,8 @@ export function analyzeSite({ pages = [], tried = [] } = {}, { now = new Date() 
     $('a, button').each((_, el) => { if (!hasApply && APPLY_TEXT.test($(el).text().replace(/\s+/g, ' ').slice(0, 80))) hasApply = true; });
   });
   const year = copyrightYear(home.html.slice(-40000)) || copyrightYear(homeText);
+  // Time to download the homepage HTML (static fetch; not measured when it came from a browser render only).
+  const loadSeconds = home.loadMs != null ? Math.round(home.loadMs / 100) / 10 : null;
 
   if (!https) issues.push('no SSL (site served over http)');
   if (!mobileViewport) issues.push('no mobile viewport tag');
@@ -210,6 +218,7 @@ export function analyzeSite({ pages = [], tried = [] } = {}, { now = new Date() 
   if (textLen(home.html) < 500 && !home.rendered) issues.push('very little text on homepage');
   for (const p of pages) if (p.kind !== 'home' && p.status >= 400) issues.push(`broken page ${p.requested || p.url} (${p.status})`);
   if (homeText.length < 300) issues.push('very thin homepage content');
+  if (loadSeconds != null && loadSeconds >= SLOW_SECONDS) issues.push(`slow homepage (${loadSeconds}s to download)`);
 
   return {
     reachable: true,
@@ -222,6 +231,7 @@ export function analyzeSite({ pages = [], tried = [] } = {}, { now = new Date() 
     builder: BUILDER_PLATFORMS.has(platform),
     mobileViewport,
     rendered: Boolean(home.rendered),
+    loadSeconds,
     issues: [...new Set(issues)],
     phones,
     url: home.url,
@@ -244,4 +254,35 @@ export function lenderScale(text) {
   }
   const pub = t.match(/.{0,40}\b(NYSE|NASDAQ)\s?:\s?[A-Z]{1,5}\b.{0,20}|.{0,40}publicly[- ]traded.{0,40}/i);
   return { fundedBillions: billions, fundedQuote: quote, publicCompany: Boolean(pub), publicQuote: pub ? pub[0].replace(/\s+/g, ' ').trim() : null };
+}
+
+// ---------- /llms.txt ----------
+
+/** Pure: is this answer a real llms.txt (plain text / markdown, not an HTML page or a soft 404)? */
+export function isLlmsTxt(r) {
+  if (!r || r.status !== 200) return false;
+  const body = String(r.body || '').trim();
+  if (body.length < 20 || /^<(!doctype|html|head|body|\?xml)/i.test(body) || /<html[\s>]/i.test(body.slice(0, 2000))) return false;
+  if (r.contentType && /html/i.test(r.contentType)) return false;
+  return /^#|\n#|\]\(https?:|^>|\bllms?\b/i.test(body) || body.split('\n').length >= 3;
+}
+
+/**
+ * Does the site publish /llms.txt (the file AI assistants read to describe a business)? robots.txt is
+ * checked first. Returns { present: true|false|null, url, detail }.
+ */
+export async function checkLlmsTxt(siteUrl) {
+  let origin;
+  try { origin = new URL(siteUrl).origin; } catch { return { present: null, url: null, detail: 'no site URL' }; }
+  const url = `${origin}/llms.txt`;
+  if (net.offline) return { present: null, url, detail: 'offline run' };
+  const robots = await fetchText(`${origin}/robots.txt`, { ns: 'site', maxAgeDays: 14 });
+  const rules = robots.status === 200 && !/<html[\s>]/i.test(robots.body.slice(0, 500)) ? parseRobots(robots.body) : null;
+  if (rules && !robotsAllows(rules, '/llms.txt')) return { present: null, url, detail: 'robots.txt disallows /llms.txt (not fetched)' };
+  const r = await fetchText(url, { ns: 'site', maxAgeDays: 14 });
+  if (r.status === 0) return { present: null, url, detail: `not checked (${r.error || 'network error'})` };
+  if (r.status === 403 || r.status === 429) return { present: null, url, detail: `site refused the request (${r.status})` };
+  const present = isLlmsTxt(r);
+  const lines = String(r.body || '').trim().split('\n').length;
+  return { present, url, detail: present ? `${url} exists (${lines} lines)` : r.status === 200 ? `${url} answers with a page, not an llms.txt file` : `${url} not found (${r.status})` };
 }

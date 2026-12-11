@@ -63,6 +63,7 @@ function newState({ name, runDir, opts }) {
  *  name (required), states, counties, limit (60), runDir (default runs/<date>-<name>)
  *  stages: subset of PIPELINE_STAGES to run (default all); from: re-run this stage and everything after it
  *  seedLenders: records to start from instead of discovery (--only-gold)
+ *  candidates: extra lender records added to discovery (Grok discovery candidates; see grokDiscovery.js)
  *  concurrency: number or { stage: n }; lenderTimeoutMs: number or { stage: ms }
  *  timeBudgetMs: stop starting new work after this; signal (AbortSignal) / isCancelled(): cancellation
  *  stageOpts: { discover: {...}, qualify: { llm:false }, ... } passed to the stage functions
@@ -72,7 +73,7 @@ function newState({ name, runDir, opts }) {
  */
 export async function runLenderPipeline(opts = {}) {
   const {
-    name, states = [], counties = [], limit = 60, stages = null, from = null, seedLenders = null,
+    name, states = [], counties = [], limit = 60, stages = null, from = null, seedLenders = null, candidates = null,
     timeBudgetMs = null, signal = null, isCancelled = () => false, stageOpts = {}, grok = {},
     modules = {}, log = () => {}, onLender = () => {}, onStage = () => {}, excludeIds = null,
   } = opts;
@@ -187,6 +188,17 @@ export async function runLenderPipeline(opts = {}) {
           state.discoverStats = dstats;
           result.stats = { in: found.length, ran: recs.length, errors: 0, skipped: 0, ms: 0, blocked: recs.filter((l) => l.blocked).length };
           result.complete = !shouldStop();
+        }
+        // Lenders the Grok bot found (X / web discovery): researched like directory finds; directory values win on merge.
+        if (candidates?.length && !seedLenders?.length) {
+          const extra = candidates.map((c) => newLender({ ...c, stages: { ...(c.stages || {}), discover: c.stages?.discover || new Date().toISOString() } }))
+            .filter((l) => l.id && !(excludeIds?.size && (excludeIds.has(l.id) || (l.domain && excludeIds.has(l.domain)))));
+          const known = new Set(state.lenders.map((l) => l.id));
+          state.lenders = dedupe([...state.lenders, ...extra]);
+          result.stats.grokCandidates = extra.length;
+          result.stats.grokCandidatesNew = extra.filter((l) => !known.has(l.id)).length;
+          if (!fns.discoverLenders) result.complete = true;
+          log(`discover: ${extra.length} lenders from Grok discovery added (${result.stats.grokCandidatesNew} not found by the directories)`);
         }
       } else if (stage === 'qualify' || stage === 'signals' || stage === 'score') {
         const fn = fns[STAGE_FN[stage]];

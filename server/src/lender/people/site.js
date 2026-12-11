@@ -3,6 +3,8 @@
 import * as cheerio from 'cheerio';
 import { cachedFetch, cacheGet, cacheSet } from './cache.js';
 import { pageText } from '../../extract.js';
+import { cacheGet as sigCacheGet } from '../signals/cache.js';
+import { robotsAllowed } from './robots.js';
 
 const BLOCK_PAGE = /your access to this site has been limited|attention required! \| cloudflare|<title>\s*just a moment|access denied|request unsuccessful\. incapsula|checking your browser before accessing|sucuri website firewall|are you a robot/i;
 
@@ -52,8 +54,38 @@ export function pickPeopleLinks(html, baseUrl) {
   return { team: sorted(team), contact: sorted(contact) };
 }
 
+const offlineRun = (opts) => Boolean(opts.offline) || process.env.LENDER_OFFLINE === '1';
+// Browser rendering of JS-built pages: on by default in real runs, off when a test injects its own fetcher
+// (tests pass opts.renderPage to exercise it). opts.render = false turns it off.
+const renderOn = (opts) => (opts.render != null ? Boolean(opts.render) : Boolean(opts.renderPage) || (!opts.fetch && !offlineRun(opts)));
+
+/**
+ * The page as a browser shows it (JS-built sites), rendered once and cached. Reuses the signals stage's
+ * rendered homepage when it has one. robots.txt is obeyed; bot walls are never worked around.
+ * Returns { url, html, text, rendered: true } | null. opts: { renderPage, fetch, offline }
+ */
+export async function renderSitePage(url, opts = {}) {
+  const hit = cacheGet('lender-rendered', url);
+  if (hit) return { ...hit, rendered: true };
+  const sig = sigCacheGet('render', url, 7);
+  if (sig?.html && !BLOCK_PAGE.test(sig.html.slice(0, 20000))) return { url: sig.url || url, html: sig.html, text: pageText(sig.html), rendered: true };
+  if (!opts.renderPage && offlineRun(opts)) return null;
+  if (!(await robotsAllowed(url, opts))) return null;
+  try {
+    const renderPage = opts.renderPage || (await import('../../browser.js')).renderPage;
+    const p = await renderPage(url, 20000);
+    if (!p?.html || BLOCK_PAGE.test(p.html.slice(0, 20000))) return null;
+    const page = { url: p.url || url, html: p.html, text: pageText(p.html) };
+    if (page.text.length >= 200 && !opts.renderPage) cacheSet('lender-rendered', url, page);
+    return { ...page, rendered: true };
+  } catch {
+    return null;
+  }
+}
+
 async function loadPage(url, opts, why = {}) {
   const fetcher = opts.fetch || cachedFetch;
+  if (!(await robotsAllowed(url, opts))) { why.robots = true; return null; }
   let r = await fetcher(url, { ns: 'lender-site', minIntervalMs: 800, offline: opts.offline });
   // Network error (socket reset on a redirect): try the other trailing-slash form once.
   if (!r.status && r.error && r.error !== 'offline' && !/refused/.test(r.error)) {
@@ -62,27 +94,22 @@ async function loadPage(url, opts, why = {}) {
     if (r2.status) r = r2;
   }
   if (r.status === 403 || r.status === 429 || /refused/.test(r.error || '') || (r.body && BLOCK_PAGE.test(r.body.slice(0, 20000)))) why.blocked = true;
+  const render = renderOn(opts);
+  let page = null;
   if (r.status === 200 && r.body && !BLOCK_PAGE.test(r.body.slice(0, 20000))) {
-    const text = pageText(r.body);
-    if (text.length >= 300 || !opts.render) return { url: r.url || url, html: r.body, text };
+    page = { url: r.url || url, html: r.body, text: pageText(r.body) };
+    if (page.text.length >= 300 || !render) return page;
   }
   // A refusal / challenge page is respected: no browser retry to get around it.
   if (why.blocked) return null;
   if (r.status && r.status !== 200) return null;
-  if (!opts.render || opts.offline || process.env.LENDER_OFFLINE === '1') return null;
-  // JS-built sites: render once in the existing headless browser and cache the HTML.
-  const cached = cacheGet('lender-rendered', url);
-  if (cached) return cached;
-  try {
-    const { renderPage } = await import('../../browser.js');
-    const p = await renderPage(url, 20000);
-    if (!p?.html || BLOCK_PAGE.test(p.html.slice(0, 20000))) return null;
-    const page = { url: p.url, html: p.html, text: pageText(p.html) };
-    if (page.text.length >= 200) cacheSet('lender-rendered', url, page);
-    return page;
-  } catch {
-    return null;
-  }
+  if (!render) return null;
+  // JS-built sites (an empty shell in the plain HTML): render once in the headless browser, within the budget.
+  const budget = opts.renderBudget;
+  if (budget && budget.left <= 0) return page;
+  if (budget) budget.left -= 1;
+  const rendered = await renderSitePage(url, opts);
+  return rendered && rendered.text.length > (page?.text.length || 0) ? rendered : page;
 }
 
 const STRONG_TEAM = /\b(team|our-team|leadership|management|our-people|people|founders?|principals?|meet-[a-z-]+|executives?|bios?|who-we-are|our-story|about-us|about)\b/i;
@@ -125,7 +152,7 @@ export async function sitemapTeamUrls(homeUrl, opts = {}) {
 /**
  * Load the lender's home + up to 3 about/team pages + 1 contact page.
  * Team pages: menu links first, then team pages listed only in sitemap.xml, then common paths.
- * opts: { fetch, render (default false), offline, maxTeam }
+ * opts: { fetch, render (default: on in real runs, off with an injected fetch), renderPage, offline, maxTeam, maxRenders, noContactProbe }
  * Returns { home, team: [page], contact: [page], all: [page], error, blocked, fromSitemap: [url] }
  */
 export async function loadLenderSite(lender, opts = {}) {
@@ -133,8 +160,10 @@ export async function loadLenderSite(lender, opts = {}) {
   const out = { home: null, team: [], contact: [], all: [], error: null, blocked: false, fromSitemap: [] };
   if (!start) { out.error = 'no website'; return out; }
   const why = {};
+  // At most 3 browser renders per site (home, contact, one team page): JS shells only.
+  opts = { ...opts, renderBudget: opts.renderBudget || { left: opts.maxRenders ?? 3 } };
   const home = await loadPage(start, opts, why);
-  if (!home) { out.error = why.blocked ? 'website blocked us (challenge / access denied page)' : 'website unreachable'; out.blocked = Boolean(why.blocked); return out; }
+  if (!home) { out.error = why.robots ? 'website disallowed by robots.txt (not fetched)' : why.blocked ? 'website blocked us (challenge / access denied page)' : 'website unreachable'; out.blocked = Boolean(why.blocked); out.robots = Boolean(why.robots); return out; }
   home.kind = 'home';
   out.home = home;
   const max = opts.maxTeam ?? 3;
@@ -170,6 +199,20 @@ export async function loadLenderSite(lender, opts = {}) {
   for (const u of links.contact.slice(0, 1)) {
     const p = await loadPage(u, opts);
     if (p) { p.kind = 'contact'; out.contact.push(p); }
+  }
+  // No contact link in the menu (or it failed): the usual contact paths, once.
+  if (!out.contact.length && !opts.noContactProbe) {
+    const base = new URL(home.url);
+    for (const path of ['/contact-us', '/contact']) {
+      const u = new URL(path, base).toString();
+      if (tried.has(key(u))) continue;
+      tried.add(key(u));
+      const p = await loadPage(u, opts);
+      if (!p || (key(p.url) !== key(u) && tried.has(key(p.url)))) continue;
+      p.kind = 'contact'; p.probed = true;
+      out.contact.push(p);
+      break;
+    }
   }
   out.all = [home, ...out.team, ...out.contact];
   return out;

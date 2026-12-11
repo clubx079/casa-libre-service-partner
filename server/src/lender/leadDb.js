@@ -8,6 +8,9 @@ import path from 'node:path';
 import { loadState, rankLenders, dialerFields, CSV_COLUMNS, realOwnerEmail, withoutGuesses } from './export.js';
 import { researchCompleteness } from './research.js';
 import { LIST_COLUMNS, validStatus } from './leadView.js';
+import { mergeMissing } from './importCsv.js';
+import { pickBatch, nextBatchId, availableByTimezone, BATCH_GRADES, BATCH_SIZE } from './reps.js';
+import { carryGrokActivity, mergeGrokActivity } from './grokActivity.js';
 
 export function leadDbSettings(env = process.env) {
   const url = (env.LEADFINDER_DB_URL || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/, '');
@@ -27,6 +30,26 @@ const blockedText = (b) => (!b ? null : typeof b === 'string' ? b : b.reason || 
 const adsText = (a) => (a?.running === true ? 'yes' : a?.running === false ? (a.recentlyRan ? 'recently' : 'no') : null);
 const q = (v) => encodeURIComponent(v);
 const quoted = (v) => `"${String(v).replace(/(["\\])/g, '\\$1')}"`;
+
+/**
+ * Re-apply imported hand research (data.imports, written by scripts/lender/import-csv-leads.js) to lenders of a run
+ * before they are synced, so a re-sync never drops it. Only fills what the run's record lacks. Mutates `lenders`.
+ * importsById: Map(id -> [{ source, record, ... }]).
+ */
+export function applyImports(lenders, importsById) {
+  let n = 0;
+  for (const l of lenders || []) {
+    const imps = importsById?.get(l.id);
+    if (!imps?.length) continue;
+    let cur = l;
+    for (const imp of imps) if (imp?.record) cur = mergeMissing(cur, imp.record).merged;
+    Object.assign(l, cur, { imports: imps, research: undefined }); // research % recomputed from the merged record
+    n += 1;
+  }
+  return n;
+}
+
+const BATCH_TABLE_HINT = 'Rep batches need the DB update sql/005_rep_batches.sql (run it once in the SQL editor).';
 
 /** One lender → one lender_leads row (summary columns + full record + the engine's CSV row). */
 export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null, rank = null, now = new Date().toISOString() } = {}) {
@@ -124,11 +147,131 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
       return { lenders: rows.length };
     },
 
-    /** Copy a run directory into the DB for one workspace. */
+    /** Copy a run directory into the DB for one workspace (imported hand research on those leads is kept). */
     async syncRun({ runDir, workspaceUuid, jobId = null }) {
       const state = loadState(runDir);
       if (!state) throw new LeadDbError(`no state.json in ${runDir}`, 404);
-      return this.upsert(runToRows(state, { workspaceUuid, jobId, runName: path.basename(runDir) }));
+      await this.keepImports(workspaceUuid, state.lenders || []);
+      const out = runToRows(state, { workspaceUuid, jobId, runName: path.basename(runDir) });
+      // Grok discovery activity is written to the DB rows only: keep it when the run is synced again.
+      try { await this.keepGrokActivity(workspaceUuid, out.rows); } catch { /* best effort; the sync itself matters more */ }
+      return this.upsert(out);
+    },
+
+    /** Copy data.grokActivity of the stored rows into rows about to be upserted (mutates rows). */
+    async keepGrokActivity(workspaceUuid, rows) {
+      const ids = rows.map((r) => r.id).filter(Boolean);
+      for (let i = 0; i < ids.length; i += 150) {
+        const part = ids.slice(i, i + 150).map(quoted).join(',');
+        // The DB gateway can't select inside jsonb (data->grokActivity returns 400), so records are read whole.
+        const stored = (await call(`lender_leads?select=id,data&${ws(workspaceUuid)}&id=in.(${q(part)})`)) || [];
+        const byId = new Map(stored.map((r) => [r.id, r.data?.grokActivity]).filter(([, a]) => Array.isArray(a) && a.length));
+        for (const row of rows) if (byId.has(row.id)) carryGrokActivity(row.data, byId.get(row.id));
+      }
+    },
+
+    /** Known lenders of a workspace for matching Grok discovery items (domain, phones, name + state). */
+    async knownLenders(workspaceUuid) {
+      return (await call(`lender_leads?select=id,company,domain,website,city,state,phone,owner_phone&${ws(workspaceUuid)}&limit=20000`)) || [];
+    },
+
+    /** Add dated Grok activity evidence to one stored lead (never changes any other value). */
+    async addGrokActivity(workspaceUuid, id, entries = [], now = new Date().toISOString()) {
+      const rows = await call(`lender_leads?select=id,data&${ws(workspaceUuid)}&id=eq.${q(id)}&limit=1`);
+      const row = rows?.[0];
+      if (!row) return { found: false, added: 0 };
+      const data = row.data && typeof row.data === 'object' ? row.data : {};
+      const added = mergeGrokActivity(data, entries);
+      if (added) await call(`lender_leads?${ws(workspaceUuid)}&id=eq.${q(id)}`, { method: 'PATCH', body: { data, updated_at: now }, prefer: 'return=minimal' });
+      return { found: true, added };
+    },
+
+    /** Merge the stored imports (data.imports) of these lenders back into them before an upsert. Returns how many. */
+    async keepImports(workspaceUuid, lenders) {
+      const ids = (lenders || []).map((l) => l?.id).filter(Boolean);
+      const byId = new Map();
+      for (let i = 0; i < ids.length; i += 150) {
+        const part = ids.slice(i, i + 150).map(quoted).join(',');
+        // The DB gateway can't select inside jsonb (data->imports), so the records are read whole.
+        const rows = (await call(`lender_leads?select=id,data&${ws(workspaceUuid)}&id=in.(${q(part)})`)) || [];
+        for (const r of rows) { const imps = r.data?.imports; if (Array.isArray(imps) && imps.length) byId.set(r.id, imps); }
+      }
+      return applyImports(lenders, byId);
+    },
+
+    /** Light rows for de-duplication: ids, domains, phones (summary columns + the csv row's phone lists), grade, blocked. */
+    async matchRows(workspaceUuid) {
+      const out = [];
+      for (let off = 0; ; off += 1000) {
+        const rows = (await call(`lender_leads?select=id,company,domain,website,phone,owner_phone,grade,points,blocked,run_name,csv&${ws(workspaceUuid)}&order=id.asc&limit=1000&offset=${off}`)) || [];
+        out.push(...rows);
+        if (rows.length < 1000) break;
+      }
+      return out;
+    },
+
+    /** Full rows (all columns) for these ids, in the given order. */
+    async getMany(workspaceUuid, ids) {
+      const out = [];
+      for (let i = 0; i < ids.length; i += 100) {
+        const part = ids.slice(i, i + 100).map(quoted).join(',');
+        out.push(...((await call(`lender_leads?select=*&${ws(workspaceUuid)}&id=in.(${q(part)})`)) || []));
+      }
+      const order = new Map(ids.map((id, i) => [id, i]));
+      return out.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    },
+
+    // ---------- rep batches (sql/005): lender_leads.rep_batch + lender_rep_batches ----------
+
+    async batchTable(fn) {
+      try { return await fn(); } catch (e) {
+        if (e instanceof LeadDbError && e.status === 503) throw new LeadDbError(BATCH_TABLE_HINT, 503);
+        throw e;
+      }
+    },
+
+    /** The workspace's batches (newest first) + unbatched callable leads per time zone. */
+    async listBatches(workspaceUuid, { grades = BATCH_GRADES.AB } = {}) {
+      return this.batchTable(async () => {
+        const [batches, open] = await Promise.all([
+          call(`lender_rep_batches?select=*&${ws(workspaceUuid)}&order=created_at.desc&limit=500`),
+          this.batchCandidates(workspaceUuid),
+        ]);
+        return { batches: batches || [], available: availableByTimezone(open, grades) };
+      });
+    },
+
+    async batchCandidates(workspaceUuid) {
+      return (await call(`lender_leads?select=id,company,grade,points,city,state,phone,owner_phone,owner_name,blocked,sales_status,rep_batch&${ws(workspaceUuid)}&rep_batch=is.null&limit=20000`)) || [];
+    },
+
+    /**
+     * Make the next batch: best unbatched leads of one time zone. Each lead is claimed with a conditional update
+     * (rep_batch is null), so a lead never lands in two batches even when two people click at once.
+     */
+    async createBatch(workspaceUuid, { timezone = null, size = BATCH_SIZE, grades = BATCH_GRADES.AB, by = null, now = new Date() } = {}) {
+      return this.batchTable(async () => {
+        const pick = pickBatch(await this.batchCandidates(workspaceUuid), { timezone, size, grades });
+        if (!pick) throw new LeadDbError(timezone ? `No unbatched leads with a phone left in ${timezone} time.` : 'No unbatched leads with a phone left.', 400);
+        const existing = (await call(`lender_rep_batches?select=id&${ws(workspaceUuid)}`)) || [];
+        const id = nextBatchId(existing, now);
+        const batch = { workspace_uuid: workspaceUuid, id, timezone: pick.timezone, lead_ids: pick.ids, created_by: by, created_at: now.toISOString() };
+        await call('lender_rep_batches', { method: 'POST', body: [batch], prefer: 'return=minimal' });
+        const part = pick.ids.map(quoted).join(',');
+        const claimed = (await call(`lender_leads?${ws(workspaceUuid)}&id=in.(${q(part)})&rep_batch=is.null&select=id`, {
+          method: 'PATCH', body: { rep_batch: id, rep_batched_at: now.toISOString() }, prefer: 'return=representation',
+        })) || [];
+        const got = new Set(claimed.map((r) => r.id));
+        const leadIds = pick.ids.filter((x) => got.has(x));
+        if (leadIds.length !== pick.ids.length) {
+          await call(`lender_rep_batches?${ws(workspaceUuid)}&id=eq.${q(id)}`, { method: 'PATCH', body: { lead_ids: leadIds }, prefer: 'return=minimal' });
+        }
+        return { ...batch, lead_ids: leadIds };
+      });
+    },
+
+    async getBatch(workspaceUuid, id) {
+      return this.batchTable(async () => (await call(`lender_rep_batches?select=*&${ws(workspaceUuid)}&id=eq.${q(id)}&limit=1`))?.[0] || null);
     },
 
     async list(workspaceUuid) {

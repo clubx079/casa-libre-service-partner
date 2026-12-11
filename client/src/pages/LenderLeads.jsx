@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Contact, Download } from 'lucide-react'
+import { Contact, Download, Radar } from 'lucide-react'
 import { Badge, Button, Card, Empty, ErrorBanner, inputClass, Modal, Page, StatTile, Tab } from '../ui.jsx'
 import { dateTime, num } from '../format.js'
 import { GRADE_FILTERS, SALES_STATUSES, statusInfo, filterLeads, sortLeads, leadKpis } from '../../../server/src/lender/leadView.js'
 import { explainLead, stepCounts } from '../../../server/src/lender/explain.js'
+import GrokDiscovery from './GrokDiscovery.jsx'
 
 // Every lender lead of this workspace (Lead Finder DB): filters, full research per lead with its sources,
 // sales status + call notes, CSV export of the filtered list (engine columns first, then the sales columns).
@@ -161,6 +162,18 @@ function LeadDetail({ api, id, onSaved }) {
         </Section>
       )}
 
+      {l.pitch?.gaps?.length > 0 && (
+        <Section title="Pitch">
+          {l.pitch.opener && <p className="rounded-r-[10px] border-l-[3px] border-info bg-bone px-3 py-2 text-[13px] text-body">{l.pitch.opener}</p>}
+          <ol className="ml-5 mt-2 list-decimal space-y-1 text-[13px]">
+            {l.pitch.gaps.map((g, i) => (
+              <li key={i}><b>{g.fact[0].toUpperCase() + g.fact.slice(1)}</b>: {g.offer} <span className="text-[11px] text-muted">({g.source}{g.url ? ' ' : ''}{g.url && <A href={g.url}>[link]</A>})</span></li>
+            ))}
+          </ol>
+          <p className="mt-1 text-[11px] text-muted">Only gaps the engine saw on this lead; anything not checked is left out.</p>
+        </Section>
+      )}
+
       <Section title="Owner / decision maker">
         {o ? (
           <KV rows={[
@@ -185,7 +198,7 @@ function LeadDetail({ api, id, onSaved }) {
         <KV rows={[
           ['Owner email', oe ? <span key="oe">{oe.value} <Badge tone={EMAIL_TONE[oe.status] || 'neutral'}>{nice(oe.status)}</Badge> <span className="text-muted">{oe.status === 'verified' && !oe.url ? 'mailbox confirmed' : nice(oe.source)}</span> {oe.url && <A href={oe.url}>[link]</A>}</span> : null],
           ['Owner phone', op ? <span key="op">{op.e164 || op.value} {op.confidence && <Badge tone={op.confidence === 'confirmed' ? 'ok' : 'warn'}>{op.confidence}</Badge>} <span className="text-muted">{nice(op.source)}</span> {op.url && <A href={op.url}>[link]</A>}</span> : null],
-          ['Business phones', (c.business?.phones || []).length ? <div key="bp">{c.business.phones.map((p, i) => <div key={i}>{p.value} <A href={p.url}>[link]</A></div>)}</div> : null],
+          ['Business phones', (c.business?.phones || []).length ? <div key="bp">{c.business.phones.map((p, i) => <div key={i}>{p.value}{p.type === 'mobile' ? <span className="text-muted"> (cell, labelled on the page)</span> : p.type === 'toll_free' ? <span className="text-muted"> (toll-free)</span> : null} <A href={p.url}>[link]</A></div>)}</div> : null],
           ['Business emails', (c.business?.emails || []).length ? <div key="be">{c.business.emails.map((e, i) => <div key={i}>{e.value} <Badge tone={EMAIL_TONE[e.status] || 'neutral'}>{nice(e.status || 'seen')}</Badge> <A href={e.url}>[link]</A></div>)}</div> : null],
           ['WhatsApp', (c.business?.whatsapp || []).map((w) => (typeof w === 'string' ? w : w.value || w.e164)).join(', ')],
           ['Company LinkedIn', l.linkedin?.company ? <A key="cl" href={l.linkedin.company.url} /> : null],
@@ -202,15 +215,17 @@ function LeadDetail({ api, id, onSaved }) {
 
       <Section title="Marketing signals">
         <KV rows={[
-          ['Google Ads', <span key="ga">{ads.running == null ? 'unknown' : ads.running ? <b>running</b> : ads.recentlyRan ? 'stopped' : 'not running'}{ads.adCount != null ? ` (${ads.adCount} ads${ads.lastShown ? `, last ${ads.lastShown}` : ''})` : ''} <A href={ads.url}>[Transparency Center]</A></span>],
+          ['Google Ads', <span key="ga">{ads.running == null ? 'unknown' : ads.running ? <b>running</b> : ads.recentlyRan ? 'stopped' : 'not running'}{ads.adCount != null ? ` (${ads.adCount} ads${ads.lastShown ? `, last ${ads.lastShown}` : ''})` : ''}{ads.liveAds30d != null ? `, ${ads.liveAds30dAtLeast ? 'at least ' : ''}${ads.liveAds30d} live in the last 30 days` : ''} <A href={ads.url}>[Transparency Center]</A></span>],
           ['Google profile', g ? <span key="gp">{g.rating ?? '-'} stars, {g.reviews ?? 0} reviews {g.category ? `(${g.category})` : ''} <A href={g.url}>[Maps]</A><div className="text-muted">{g.address}</div></span> : (s.gbpChecked ? 'No matching profile found' : null)],
           ['Traffic tier', t.tier ? <span key="tt"><b>{t.tier}</b><div className="text-[12px] text-muted">{typeof t.evidence === 'string' ? t.evidence : ''}</div></span> : null],
           ['Link rank (Common Crawl)', t.ccRank ? <span key="cc">{num(t.ccRank)} of {num(t.ccDomains)} domains{t.ccPercentile != null ? ` (top ${Math.round((100 - t.ccPercentile) * 10) / 10}%)` : ''}<div className="text-[12px] text-muted">How well other sites link to it (not a visit count)</div></span> : (t.ccInGraph === false ? 'No crawled site links to it' : null)],
           ['Grok traffic estimate', t.grokEstimate ? <span key="ge">{num(t.grokEstimate.monthlyVisits3mAvg)} visits/month, 3-month average (estimate) <A href={t.grokEstimate.url}>[source]</A></span> : null],
           ['Tranco rank', t.trancoRank ? `${num(t.trancoRank)} of the top 1M sites` : (t.tier ? 'not in the top 1M sites' : null)],
           ['Archived days (12 mo)', t.waybackDays12m != null ? `${t.waybackDays12m} days${t.waybackDays3m != null ? `, ${t.waybackDays3m} in the last 3 months, active ${t.waybackMonths12m ?? 0} of 12 months` : ''}` : null],
-          ['Sitemap / blog', t.sitemapUrls != null ? `${t.sitemapUrls} pages, ${t.blogPosts ?? 0} blog posts${t.latestBlogPost ? `, newest ${t.latestBlogPost}` : ''}` : null],
-          ['Website', [site.platform, site.https === false && 'no SSL', site.mobileViewport === false && 'not mobile-ready', site.hasForm === false && 'no form', site.hasPhone === false && 'no phone', site.copyrightYear && `copyright ${site.copyrightYear}`].filter(Boolean).join(', ')],
+          ['Sitemap / blog', t.sitemapUrls != null ? `${t.sitemapUrls} pages, ${t.blogPosts ?? 0} blog posts${t.latestBlogPost ? `, newest ${t.latestBlogPost}` : ''}${t.sitemapLastmod ? `, last updated ${t.sitemapLastmod}` : ''}` : null],
+          ['llms.txt', site.llmsTxt == null ? null : site.llmsTxt ? <span key="lt">yes <A href={site.llmsTxtUrl}>[file]</A></span> : 'no'],
+          ['Homepage load', site.loadSeconds != null ? `${site.loadSeconds}s to download${site.loadSeconds >= 3 ? ' (slow)' : ''}` : null],
+          ['Website', [site.platform, site.https === true && 'HTTPS', site.https === false && 'no SSL', site.mobileViewport === false && 'not mobile-ready', site.hasForm === false && 'no form', site.hasPhone === false && 'no phone', site.copyrightYear && `copyright ${site.copyrightYear}`].filter(Boolean).join(', ')],
           ['Tags', tags.evidence],
         ]} />
       </Section>
@@ -220,6 +235,7 @@ function LeadDetail({ api, id, onSaved }) {
           ['Type', l.type ? <span key="ty">{nice(l.type)} <span className="text-muted">confidence {l.typeEvidence?.confidence ?? '-'} ({l.typeEvidence?.method || 'rules'})</span> {l.typeEvidence?.url && <A href={l.typeEvidence.url}>[evidence]</A>}</span> : null],
           ['Products', (l.products || []).map(nice).join(', ')],
           ['Recorded loans', act ? <span key="rl">{act.loans} in {act.period} ({act.scope || act.source}) <A href={act.url}>[source]</A></span> : null],
+          ['Recent posts (Grok)', (l.grokActivity || []).length ? <div key="ga">{l.grokActivity.slice(0, 5).map((e, i) => <div key={i}>{e.date}: "{e.text}" <A href={e.url}>[post]</A></div>)}</div> : null],
           ['Last recorded loan', act?.lastLoan ? `${act.lastLoan}${act.daysSinceLastLoan != null ? ` (${act.daysSinceLastLoan} days ago)` : ''}${act.last90 != null ? `, ${act.last90} loans in the last 90 days` : ''}` : null],
           ['Headquarters', l.hq?.address || [l.hq?.city, l.hq?.state].filter(Boolean).join(', ')],
           ['Lends in', (l.lendsIn || []).join(', ')],
@@ -252,12 +268,70 @@ function LeadDetail({ api, id, onSaved }) {
         <Button variant="small" onClick={() => setRaw((v) => !v)}>{raw ? 'Hide' : 'Show'} all fields</Button>
         {raw && <pre className="cl-scroll mt-2 max-h-[360px] overflow-auto whitespace-pre-wrap break-all rounded-input border border-line bg-bone p-2 text-[11px]">{JSON.stringify(l, null, 2)}</pre>}
       </Section>
-      <p className="mt-4 text-[11px] text-muted">Run {lead.run_name || '-'} - first seen {dateTime(lead.first_seen)} - updated {dateTime(lead.updated_at)}</p>
+      <p className="mt-4 text-[11px] text-muted">Run {lead.run_name || '-'}{lead.rep_batch ? ` - rep batch ${lead.rep_batch}` : ''}{l.leadSource ? ` - source ${l.leadSource}` : ''} - first seen {dateTime(lead.first_seen)} - updated {dateTime(lead.updated_at)}</p>
     </div>
   )
 }
 
 const selectClass = 'rounded-input border border-ink/20 bg-card px-2.5 py-2 text-[13px]'
+
+// Batches of 20 leads for the reps, one time zone each; a lead is never put in two batches (kept in the DB).
+function RepBatches({ api, onMade }) {
+  const [data, setData] = useState(null)
+  const [err, setErr] = useState(null)
+  const [tz, setTz] = useState('')
+  const [grades, setGrades] = useState('AB')
+  const [making, setMaking] = useState(false)
+
+  const load = useCallback(() => {
+    api.lenderBatches().then((d) => { setData(d); setErr(null) }).catch((e) => setErr(e.message))
+  }, [api])
+  useEffect(() => { load() }, [load])
+
+  const make = async () => {
+    setMaking(true); setErr(null)
+    try { await api.createLenderBatch({ timezone: tz || null, grades }); load(); onMade() } catch (e) { setErr(e.message) } finally { setMaking(false) }
+  }
+
+  if (data && !data.configured) return null
+  const avail = data?.available || {}
+  const batches = data?.batches || []
+  return (
+    <Card padded>
+      <div className="flex flex-wrap items-center gap-2">
+        <b className="text-[13px] text-ink">Rep batches</b>
+        <span className="text-[12px] text-muted">20 leads with a phone, one time zone, best first. A lead is never batched twice.</span>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <select className={selectClass} value={tz} onChange={(e) => setTz(e.target.value)} aria-label="Time zone">
+            <option value="">Time zone: best leads first</option>
+            {Object.entries(avail).map(([k, n]) => <option key={k} value={k}>{k} ({n} left)</option>)}
+          </select>
+          <select className={selectClass} value={grades} onChange={(e) => setGrades(e.target.value)} aria-label="Grades">
+            <option value="AB">Grades A + B</option><option value="A">Grade A</option><option value="ABC">Grades A, B, C</option>
+          </select>
+          <Button variant="primary" loading={making} disabled={!data} onClick={make}>Make batch</Button>
+        </div>
+      </div>
+      {err && <div className="mt-2"><ErrorBanner>{err}</ErrorBanner></div>}
+      {batches.length > 0 && (
+        <div className="mt-3 divide-y divide-line rounded-[12px] border border-line text-[13px]">
+          {batches.map((b) => (
+            <div key={b.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+              <b className="font-mono text-ink">{b.id}</b>
+              <Badge>{b.timezone || 'mixed'}</Badge>
+              <span className="text-muted">{(b.lead_ids || []).length} leads - {dateTime(b.created_at)}{b.created_by ? ` by ${b.created_by}` : ''}</span>
+              <span className="ml-auto flex gap-3">
+                <a className="text-info underline underline-offset-2" href={api.lenderBatchUrl(b.id, 'call-sheet.html')} target="_blank" rel="noopener noreferrer">Call sheet</a>
+                <a className="text-info underline underline-offset-2" href={api.lenderBatchUrl(b.id, 'call-sheet.html') + '&download=1'}>Download</a>
+                <a className="text-info underline underline-offset-2" href={api.lenderBatchUrl(b.id, 'leads.csv')}>CSV</a>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  )
+}
 
 export default function LenderLeads({ api }) {
   const [data, setData] = useState(null)
@@ -266,6 +340,7 @@ export default function LenderLeads({ api }) {
   const [sort, setSort] = useState({ key: 'rank', dir: 1 })
   const [open, setOpen] = useState(null)
   const [exporting, setExporting] = useState(false)
+  const [finding, setFinding] = useState(false)
 
   const load = useCallback(() => {
     api.lenderLeads().then((d) => { setData(d); setError(null) }).catch((e) => setError(e.message))
@@ -301,7 +376,7 @@ export default function LenderLeads({ api }) {
 
   return (
     <Page title="Lender leads" subtitle="Private, hard-money and DSCR lenders found by the lender runs: owner, contacts and why they fit. Every fact links to its source."
-      actions={<Button variant="primary" loading={exporting} disabled={!shown.length} onClick={exportCsv}><Download size={14} aria-hidden /> Export CSV ({num(shown.length)})</Button>}>
+      actions={<><Button onClick={() => setFinding(true)}><Radar size={14} aria-hidden /> Find new lenders with Grok</Button><Button variant="primary" loading={exporting} disabled={!shown.length} onClick={exportCsv}><Download size={14} aria-hidden /> Export CSV ({num(shown.length)})</Button></>}>
       {error && <ErrorBanner>{error}</ErrorBanner>}
       {data && !data.configured && <ErrorBanner>The Lead Finder database is not configured on this server (LEADFINDER_DB_URL / LEADFINDER_DB_SECRET_KEY). Results are still in each run's CSV.</ErrorBanner>}
 
@@ -315,6 +390,8 @@ export default function LenderLeads({ api }) {
           <StatTile label="Worked" value={num(kpi.worked)} sub="sales status set" />
         </div>
       )}
+
+      {data?.configured && <RepBatches api={api} onMade={load} />}
 
       <Card padded>
         <div className="flex flex-wrap items-center gap-2">
@@ -382,6 +459,12 @@ export default function LenderLeads({ api }) {
                 </div>
               )}
       </div>
+
+      {finding && (
+        <Modal title="Find new lenders with Grok" subtitle="X posts and web searches, by state and city" onClose={() => setFinding(false)} wide>
+          <GrokDiscovery api={api} />
+        </Modal>
+      )}
 
       {openLead && (
         <Modal title={openLead.company} subtitle={openLead.owner_name ? `${openLead.owner_name}${openLead.owner_title ? `, ${openLead.owner_title}` : ''}` : 'Owner not found'} onClose={() => setOpen(null)} wide>

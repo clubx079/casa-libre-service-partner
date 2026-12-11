@@ -112,6 +112,13 @@ export function createApp() {
   app.post('/api/lender/grok-report', express.json({ limit: '3mb' }), wrap(async (req, res) => {
     const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
     if (!bearer) return res.status(401).json({ error: 'missing token' });
+    // Discovery runs ("find new lenders") are kept in the DB (app_jobs, type grok_discovery); checks in run files.
+    const disc = await import('./lender/grokDiscovery.js');
+    if (await disc.findDiscoveryRun(req.body?.runId)) {
+      try { return res.json(await disc.receiveGrokDiscoveryReport(req.body, bearer)); } catch (e) {
+        return res.status(e?.status || 500).json({ error: String(e?.message || e).slice(0, 200) });
+      }
+    }
     const { receiveGrokReport, runDirForGrokRun } = await import('./lender/grok.js');
     try {
       const out = await receiveGrokReport(req.body, bearer);
@@ -253,7 +260,7 @@ export function createApp() {
     });
   }));
 
-  ws.get('/jobs', wrap(async (req, res) => res.json((await jobsRepo.list(req.workspace.uuid)).filter((j) => j.type !== 'lender'))));
+  ws.get('/jobs', wrap(async (req, res) => res.json((await jobsRepo.list(req.workspace.uuid)).filter((j) => j.type !== 'lender' && j.type !== 'grok_discovery'))));
 
   ws.post('/jobs', wrap(async (req, res) => {
     const { category, location, target, options } = req.body || {};
@@ -375,6 +382,53 @@ export function createApp() {
     res.json({ ok: true, ...r });
   }));
 
+  // ---------- Grok discovery: "find new lenders" jobs for the Grok bot (src/lender/grokDiscovery.js) ----------
+
+  const discovery = () => import('./lender/grokDiscovery.js');
+
+  ws.get('/lender/grok-discovery', wrap(async (req, res) => {
+    const d = await discovery();
+    const { grokMode } = await import('./lender/grok.js');
+    const runs = await d.listDiscoveryRuns(req.workspace.uuid, 30);
+    const rows = await d.candidateRows(req.workspace.uuid, { runIds: runs.map((r) => r.id) });
+    res.json({
+      mode: grokMode(), thinStates: d.THIN_STATES, defaultSinceDays: d.DEFAULT_SINCE_DAYS,
+      pending: rows.filter((r) => r.data?.status === 'new').length,
+      runs: runs.map((r) => d.discoveryRunOut(r, { withPrompt: r.status === 'waiting_manual' })),
+    });
+  }));
+
+  ws.post('/lender/grok-discovery', wrap(async (req, res) => {
+    const d = await discovery();
+    const { error } = d.discoveryInput(req.body || {});
+    if (error) return res.status(400).json({ error });
+    try {
+      res.status(201).json(await d.startGrokDiscovery({ workspaceUuid: req.workspace.uuid, createdBy: req.who.email || null, input: req.body || {}, mode: req.body?.mode || 'auto' }));
+    } catch (e) { res.status(e?.status || 500).json({ error: String(e?.message || e).slice(0, 200) }); }
+  }));
+
+  ws.get('/lender/grok-discovery/:id', wrap(async (req, res) => {
+    const d = await discovery();
+    const run = await d.findDiscoveryRun(req.params.id, req.workspace.uuid);
+    if (!run) return res.status(404).json({ error: 'Discovery run not found' });
+    const rows = await d.candidateRows(req.workspace.uuid, { runIds: [run.id] });
+    const lenders = rows.map((r) => {
+      const c = r.data || {};
+      return { seq: r.seq, status: c.status, company: c.company, website: c.website, domain: c.domain, hqCity: c.hqCity, hqState: c.hqState, phone: c.phone?.e164 || null,
+        xUrl: c.xUrl, sourceUrl: c.sourceUrl, evidence: c.evidence || [], lenderId: c.lenderId || null, matchedBy: c.matchedBy || null, pickedBy: c.pickedBy || null, notes: c.notes || null };
+    });
+    res.json({ ...d.discoveryRunOut(run, { withPrompt: true }), lenders, rejected: run.stats?.rejectedList || [], summary: run.stats?.summary || null });
+  }));
+
+  ws.post('/lender/grok-discovery/:id/import', wrap(async (req, res) => {
+    const answer = req.body?.answer;
+    if (!answer) return res.status(400).json({ error: 'Paste the JSON answer from Grok.' });
+    const d = await discovery();
+    try { res.json(await d.importGrokDiscoveryReport(req.workspace.uuid, req.params.id, answer)); } catch (e) {
+      res.status(e?.status || 500).json({ error: String(e?.message || e).slice(0, 200) });
+    }
+  }));
+
   // ---------- lender leads (Lead Finder DB, this workspace only) ----------
 
   const leadsDb = async () => (await import('./lender/leadDb.js')).leadDb();
@@ -416,6 +470,57 @@ export function createApp() {
     const db = await leadsDb();
     const { status, note } = req.body || {};
     try { res.json({ saved: await db.saveSales(req.workspace.uuid, req.params.id, { status, note }, req.who.email || null) }); } catch (e) { dbError(res, e); }
+  }));
+
+  // ---------- rep batches + call sheets (Lead Finder DB, sql/005) ----------
+
+  const repsMod = () => import('./lender/reps.js');
+  ws.get('/lender/batches', wrap(async (req, res) => {
+    const db = await leadsDb();
+    if (!db.configured) return res.json({ configured: false, batches: [], available: {} });
+    const { BATCH_GRADES } = await repsMod();
+    try { res.json({ configured: true, ...(await db.listBatches(req.workspace.uuid, { grades: BATCH_GRADES[req.query.grades] || BATCH_GRADES.AB })) }); } catch (e) { dbError(res, e); }
+  }));
+
+  ws.post('/lender/batches', wrap(async (req, res) => {
+    const db = await leadsDb();
+    const { BATCH_GRADES, BATCH_SIZE, TIMEZONES } = await repsMod();
+    const b = req.body || {};
+    const timezone = b.timezone ? String(b.timezone) : null;
+    if (timezone && !TIMEZONES.includes(timezone)) return res.status(400).json({ error: `Unknown time zone. Use one of: ${TIMEZONES.join(', ')}.` });
+    const size = b.size == null ? BATCH_SIZE : Number(b.size);
+    if (!Number.isInteger(size) || size < 1 || size > 100) return res.status(400).json({ error: 'Batch size must be 1 to 100.' });
+    const grades = BATCH_GRADES[b.grades || 'AB'];
+    if (!grades) return res.status(400).json({ error: `Grades must be one of: ${Object.keys(BATCH_GRADES).join(', ')}.` });
+    try { res.status(201).json(await db.createBatch(req.workspace.uuid, { timezone, size, grades, by: req.who.email || null })); } catch (e) { dbError(res, e); }
+  }));
+
+  const loadBatch = wrap(async (req, res, next) => {
+    const db = await leadsDb();
+    try {
+      const batch = await db.getBatch(req.workspace.uuid, req.params.batchId);
+      if (!batch) return res.status(404).json({ error: 'Batch not found' });
+      req.batch = batch; req.db = db;
+      next();
+    } catch (e) { dbError(res, e); }
+  });
+
+  ws.get('/lender/batches/:batchId/call-sheet.html', loadBatch, wrap(async (req, res) => {
+    const { renderCallSheet } = await repsMod();
+    try {
+      const rows = await req.db.getMany(req.workspace.uuid, req.batch.lead_ids || []);
+      res.set({ 'content-type': 'text/html; charset=utf-8', 'content-disposition': `${req.query.download ? 'attachment' : 'inline'}; filename="${req.batch.id}-call-sheet.html"` });
+      res.send(renderCallSheet(req.batch, rows));
+    } catch (e) { dbError(res, e); }
+  }));
+
+  ws.get('/lender/batches/:batchId/leads.csv', loadBatch, wrap(async (req, res) => {
+    const { leadsToCsv } = await import('./lender/leadView.js');
+    try {
+      const rows = await req.db.exportRows(req.workspace.uuid, req.batch.lead_ids || []);
+      res.set({ 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${req.batch.id}.csv"` });
+      res.send(leadsToCsv(rows));
+    } catch (e) { dbError(res, e); }
   }));
 
   // Users of this workspace

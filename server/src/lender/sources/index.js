@@ -1,8 +1,8 @@
 // discoverLenders(): runs the lender directories, merges their entries into one lender record per
 // company (root domain, else slug(company)+state), resolves missing websites and applies the blocklist.
 import { newLender, normCompany, lenderId, rootDomainOf, mergeLenders } from '../schema.js';
-import { normalizePhone, NON_OWNED_HOSTS } from '../../extract.js';
-import { applyBlocklist, bigLenderMatch, bankOrCreditUnionByName, nonLenderByName, sizeVerdict } from '../blocklist.js';
+import { normalizePhone, NON_OWNED_HOSTS, isGenericEmail } from '../../extract.js';
+import { applyBlocklist, bigLenderMatch, bankOrCreditUnionByName, nonLenderByName, sizeVerdict, excludedMatch, miamiDadeHq, lenderBoardMatch } from '../blocklist.js';
 import { createFetcher } from './fetch.js';
 import { resolveStates } from './states.js';
 import { discoverSfra } from './sfranalytics.js';
@@ -11,18 +11,30 @@ import { discoverFlipperforce } from './flipperforce.js';
 import { discoverAapl, parseAaplListing, trimAaplListing, isAaplListingUrl } from './aapl.js';
 import { discoverBiggerpockets } from './biggerpockets.js';
 import { discoverMaps } from './maps.js';
+import { discoverHmh } from './hardmoneyhome.js';
+import { discoverLenderly } from './lenderly.js';
+import { discoverPllDeals, loadPllDeals, funderEntry } from './pllDeals.js';
+import { discoverCaDre } from './caDre.js';
+import { discoverReiClubs } from './reiclubs.js';
+import { createDirectoryLookup } from './directoryLookup.js';
+import { mergeEvidence } from './evidence.js';
 import { resolveWebsite } from './resolveWebsite.js';
 import { createSfraMatcher } from './sfraMatch.js';
 import { trace, TOOLS } from '../trace.js';
 
-export const DEFAULT_SOURCES = ['sfranalytics', 'privatelenderlink', 'flipperforce', 'aapl', 'biggerpockets'];
+export const DEFAULT_SOURCES = ['sfranalytics', 'privatelenderlink', 'flipperforce', 'aapl', 'biggerpockets', 'hardmoneyhome', 'lenderly', 'pll_deals', 'ca_dre', 'reiclubs'];
 // Order = trust for names/websites when sources disagree.
-const SOURCE_RANK = { privatelenderlink: 1, flipperforce: 2, aapl: 3, sfranalytics: 4, biggerpockets: 5, google_maps: 6 };
+const SOURCE_RANK = {
+  privatelenderlink: 1, pll_deals: 1.5, flipperforce: 2, aapl: 3, reiclub: 3.2, lenderly: 3.5, sfranalytics: 4, hardmoneyhome: 4.5, ca_dre: 4.7,
+  biggerpockets: 5, google_maps: 6,
+};
 
 // Human names of the discovery layers for the research trail (lender.trace).
 const SOURCE_LABEL = {
   sfranalytics: 'sfranalytics recorded loans', privatelenderlink: 'privatelenderlink', flipperforce: 'FlipperForce lender directory',
   aapl: 'AAPL member list', biggerpockets: 'BiggerPockets lender finder', google_maps: 'Google Maps',
+  hardmoneyhome: 'HardMoneyHome lender directory', lenderly: 'Lenderly lender directory', pll_deals: 'PrivateLenderLink funded deals',
+  ca_dre: 'California DRE threshold-broker list', reiclub: 'Investor-club vendor list',
 };
 const labelOf = (e) => SOURCE_LABEL[e.discoveredFrom?.source] || e.discoveredFrom?.source || 'directory';
 const toolOf = (e) => (e.discoveredFrom?.source === 'google_maps' ? TOOLS.browser : TOOLS.fetch);
@@ -67,6 +79,8 @@ function ownDomain(website) {
   return d;
 }
 
+const NATIONAL_LISTS = new Set(['hardmoneyhome', 'lenderly', 'ca_dre']);
+
 /** Union-find grouping of raw entries by name key, core name and own domain. */
 export function groupEntries(entries) {
   const parent = entries.map((_, i) => i);
@@ -76,11 +90,16 @@ export function groupEntries(entries) {
   const link = (k, i) => { if (!k) return; if (byKey.has(k)) union(byKey.get(k), i); else byKey.set(k, i); };
   entries.forEach((e, i) => {
     const k = nameKey(e.company);
-    link('n:' + k, i);
-    link('c:' + coreKey(k), i);
+    // Nationwide directories (one list for all states) hold namesakes in different states: their names link
+    // only within one state; other sources keep linking by name anywhere, as before.
+    const st = e.hq?.state || e.regionState || '';
+    const pre = NATIONAL_LISTS.has(e.discoveredFrom?.source) ? (st ? `|${st}` : null) : '';
+    const nameLink = (key) => { if (pre !== null) link(key + pre, i); if (st && pre === '') link(key + '|' + st, i); };
+    nameLink('n:' + k);
+    nameLink('c:' + coreKey(k));
     const sk = seriesKey(k);
-    if (sk) { link('n:' + sk, i); link('c:' + coreKey(sk), i); }
-    for (const a of e.aliases || []) link('n:' + nameKey(a), i);
+    if (sk) { nameLink('n:' + sk); nameLink('c:' + coreKey(sk)); }
+    for (const a of e.aliases || []) nameLink('n:' + nameKey(a));
     if (e.sourceProfileUrl) link('p:' + e.sourceProfileUrl, i);
     const d = ownDomain(e.website);
     if (d) link('d:' + d, i);
@@ -124,7 +143,9 @@ function traceSources(lender, group) {
     if (hq) trace(lender, { stage: 'discover', field: 'hq', layer, tool, result: 'found', detail: hq.hq.address || [hq.hq.city, hq.hq.state].filter(Boolean).join(', '), url: hq.sourceProfileUrl || url });
     else trace(lender, { stage: 'discover', field: 'hq', layer, tool, result: 'none', detail: 'listing shows no HQ', url });
     const act = es.filter((e) => e.activity?.loans != null).sort((a, b) => b.activity.loans - a.activity.loans)[0];
-    if (act) trace(lender, { stage: 'discover', field: 'activity', layer, tool, result: 'found', detail: `${act.activity.loans} loans, ${act.activity.period}, ${act.activity.scope || ''}${es.length > 1 ? ` (${es.length} rows)` : ''}`, url: act.activity.url });
+    const ev = mergeEvidence(...es.map((e) => e.activityEvidence))[0];
+    if (act) trace(lender, { stage: 'discover', field: 'activity', layer, tool, result: 'found', detail: `${act.activity.loans} loans, ${act.activity.period}, ${act.activity.scope || ''}${es.length > 1 ? ` (${es.length} rows)` : ''}${ev?.kind === 'funded_deal' ? `; latest: ${ev.detail}` : ''}`, url: act.activity.url });
+    else if (ev) trace(lender, { stage: 'discover', field: 'activity', layer, tool, result: 'found', detail: `${ev.kind.replace(/_/g, ' ')}: ${ev.detail}`, url: ev.url || url });
     else trace(lender, { stage: 'discover', field: 'activity', layer, tool, result: 'none', detail: 'no loan count on this listing', url });
   }
 }
@@ -145,7 +166,19 @@ export function absorbEntry(lender, e) {
   for (const [k, v] of Object.entries(e.size || {})) if (v != null && lender.discovery.size[k] == null) lender.discovery.size[k] = v;
   if (e.topStates?.length && !lender.discovery.topStates?.length) lender.discovery.topStates = e.topStates;
   if (e.sourceProfileUrl) lender.discovery.sourceProfiles = [...new Set([...(lender.discovery.sourceProfiles || []), e.sourceProfileUrl])];
+  if (e.activityEvidence?.length) lender.discovery.activityEvidence = mergeEvidence(lender.discovery.activityEvidence, e.activityEvidence);
+  if (e.licenses?.length) lender.discovery.licenses = [...(lender.discovery.licenses || []), ...e.licenses.filter((x) => !(lender.discovery.licenses || []).some((y) => y.license === x.license))];
   return lender;
+}
+
+/** Business emails listed by directories (with their source page), deduped by address. */
+function listedEmails(g) {
+  const out = [];
+  for (const e of g) {
+    const v = String(e.email?.value || '').toLowerCase();
+    if (v && !out.some((x) => x.value === v)) out.push({ value: v, source: e.email.source, url: e.email.url, status: 'unknown', generic: isGenericEmail(v) });
+  }
+  return out;
 }
 
 /** Build one lender record from a group of raw entries (no network). */
@@ -197,7 +230,7 @@ export function buildLender(group, now = new Date().toISOString()) {
     products: [...new Set(g.flatMap((e) => e.products || []))],
     activity,
     people,
-    contacts: { business: { emails: [], phones, whatsapp: [] }, owner: { email: null, phone: null } },
+    contacts: { business: { emails: listedEmails(g), phones, whatsapp: [] }, owner: { email: null, phone: null } },
     linkedin: li ? { company: { url: li.linkedinCompany, confidence: 'likely', source: srcOf(li) }, owner: null } : undefined,
     signals: gbp ? { gbp } : undefined,
     stages: { discover: now },
@@ -215,20 +248,37 @@ export function buildLender(group, now = new Date().toISOString()) {
     descriptions: [...new Set(g.map((e) => e.description).filter(Boolean))].slice(0, 3),
     websiteFrom: withSite ? srcOf(withSite) : null,
   };
+  // Dated funded deals, license status (activity evidence beyond loan counts) and licenses, when a source gave them.
+  const evidence = mergeEvidence(...g.map((e) => e.activityEvidence));
+  if (evidence.length) lender.discovery.activityEvidence = evidence;
+  const licenses = g.flatMap((e) => e.licenses || []).filter((x, i, a) => a.findIndex((y) => y.license === x.license) === i);
+  if (licenses.length) lender.discovery.licenses = licenses;
   traceSources(lender, g);
   return lender;
 }
 
+/** Funded deals of a lender: by its PrivateLenderLink profile URL, else by the exact name -> { deals, method } | null. */
+export function matchDeals(idx, l) {
+  for (const p of l.discovery?.sourceProfiles || []) {
+    const k = /privatelenderlink\.com\/profile\//.test(p) ? p.replace(/\/?$/, '/') : null;
+    if (k && idx.byFunder.has(k)) return { deals: idx.byFunder.get(k), method: 'PrivateLenderLink profile' };
+  }
+  const keys = new Set([l.company, ...(l.discovery?.aliases || [])].map(nameKey).filter((k) => k.replace(/ /g, '').length >= 5));
+  for (const deals of idx.byFunder.values()) if (keys.has(nameKey(deals[0].funder))) return { deals, method: 'same name' };
+  return null;
+}
+
 /** Cheap pre-check before spending a search on the website: big by name, bank/CU by name, size rule. */
 function preBlocked(lender, thresholds) {
-  for (const n of [lender.company, ...(lender.discovery?.aliases || [])]) if (bigLenderMatch(n, lender.domain)) return true;
+  for (const n of [lender.company, ...(lender.discovery?.aliases || [])]) if (bigLenderMatch(n, lender.domain) || excludedMatch(n, lender.domain)) return true;
+  if (miamiDadeHq(lender.hq) || lenderBoardMatch(lender)) return true;
   if (bankOrCreditUnionByName(lender.company) || nonLenderByName(lender.company)) return true;
   return sizeVerdict(lender, thresholds).big;
 }
 
 // Rank candidates: real businesses that market to borrowers (directory listings, a website) with
 // recorded small-to-mid activity first; anonymous single-purpose LLCs from the recordings last.
-const DIRECTORY_SOURCES = new Set(['privatelenderlink', 'flipperforce', 'aapl', 'biggerpockets', 'google_maps']);
+const DIRECTORY_SOURCES = new Set(['privatelenderlink', 'flipperforce', 'aapl', 'biggerpockets', 'google_maps', 'hardmoneyhome', 'lenderly', 'pll_deals', 'ca_dre', 'reiclub']);
 function priority(l) {
   const srcs = new Set(l.discoveredFrom.map((d) => d.source));
   const loans = l.activity?.loans ?? 0;
@@ -241,11 +291,17 @@ function priority(l) {
   return p;
 }
 
+export class StoppedError extends Error { constructor() { super('stopped (cancel or time budget)'); this.stopped = true; } }
+
+export function stoppableFetcher(base, shouldStop = () => false) {
+  return { ...base, get stats() { return base.stats; }, get: (...args) => (shouldStop() ? Promise.reject(new StoppedError()) : base.get(...args)) };
+}
+
 async function collect(gen, out, log, name) {
   try {
     for await (const e of gen) out.push(e);
   } catch (e) {
-    log?.(`${name}: failed: ${e.message}`);
+    log?.(e?.stopped ? `${name}: stopped early (${out.length} found so far)` : `${name}: failed: ${e.message}`);
   }
 }
 
@@ -268,6 +324,9 @@ async function collect(gen, out, log, name) {
  *  sfraMatch    (default true when 'sfranalytics' is a source): look up unlisted lenders' SFR Analytics profiles by name
  *  shouldStop   () => boolean, checked between lenders
  *  resolveConcurrency (default 4): parallel website lookups
+ *  hmhMaxProfiles (default 1500), dealMonths (funded-deal look-back, default 24), dealMatch (default true),
+ *  reiClubs (club list override), directoryLookup (default true; false = no HardMoneyHome/Lenderly website lookup)
+ *  now          Date for the deal look-back (tests)
  *  fetcher, search: injectable for tests
  *  stats        object filled with counters
  */
@@ -277,9 +336,17 @@ export async function discoverLenders(opts = {}) {
     includeBlocked = false, thresholds, shouldStop = () => false, search, stats = {},
   } = opts;
   const states = resolveStates(opts.states);
-  const fetcher = opts.fetcher || createFetcher({ namespace: 'lender-src', minIntervalMs: opts.minIntervalMs ?? 1500, log });
-  const raw = { sfranalytics: [], privatelenderlink: [], flipperforce: [], aapl: [], biggerpockets: [], maps: [] };
+  // Every source shares this fetcher: once a stop is requested (cancel or time budget) each request fails at once,
+  // so long crawls (HardMoneyHome's first pass takes ~1 hour) end within one page instead of running to completion.
+  const fetcher = stoppableFetcher(opts.fetcher || createFetcher({ namespace: 'lender-src', minIntervalMs: opts.minIntervalMs ?? 1500, log }), shouldStop);
+  const raw = { sfranalytics: [], privatelenderlink: [], flipperforce: [], aapl: [], biggerpockets: [], maps: [], hardmoneyhome: [], lenderly: [], pll_deals: [], ca_dre: [], reiclubs: [] };
   const jobs = [];
+  stats.sources = {};
+  if (sources.includes('hardmoneyhome')) jobs.push(collect(discoverHmh({ states, fetcher, log, maxProfiles: opts.hmhMaxProfiles || 1500 }), raw.hardmoneyhome, log, 'hardmoneyhome'));
+  if (sources.includes('lenderly')) jobs.push(collect(discoverLenderly({ states, fetcher, log }), raw.lenderly, log, 'lenderly'));
+  if (sources.includes('pll_deals')) jobs.push(collect(discoverPllDeals({ states, fetcher, log, sinceMonths: opts.dealMonths || 24, now: opts.now || new Date() }), raw.pll_deals, log, 'pll_deals'));
+  if (sources.includes('ca_dre')) jobs.push(collect(discoverCaDre({ states, fetcher, log, stats: (stats.sources.ca_dre = {}) }), raw.ca_dre, log, 'ca_dre'));
+  if (sources.includes('reiclubs')) jobs.push(collect(discoverReiClubs({ states, fetcher, log, clubs: opts.reiClubs, stats: (stats.sources.reiclubs = {}) }), raw.reiclubs, log, 'reiclubs'));
   if (sources.includes('sfranalytics')) jobs.push(collect(discoverSfra({ states, counties, fetcher, log, profiles: opts.sfraProfiles || 'listed', maxProfiles: opts.maxProfiles || 2000 }), raw.sfranalytics, log, 'sfranalytics'));
   if (sources.includes('privatelenderlink')) jobs.push(collect(discoverPll({ states, counties, fetcher, log, profiles: opts.pllProfiles !== false, maxProfiles: opts.maxProfiles || 200 }), raw.privatelenderlink, log, 'privatelenderlink'));
   if (sources.includes('flipperforce')) jobs.push(collect(discoverFlipperforce({ states, fetcher, log }), raw.flipperforce, log, 'flipperforce'));
@@ -307,6 +374,11 @@ export async function discoverLenders(opts = {}) {
   const isExcluded = (l) => Boolean(excludeIds?.size && (excludeIds.has(l.id) || (l.domain && excludeIds.has(l.domain))));
   // Recorded-loan activity for lenders the rankings did not list: their SFR Analytics profile, by exact name.
   const sfra = opts.sfraMatch !== false && sources.includes('sfranalytics') ? createSfraMatcher({ fetcher, log }) : null;
+  // Funded deals of every lender (not only those the deal source listed here): matched by PLL profile or exact name.
+  const dealsIdx = opts.dealMatch !== false && sources.includes('pll_deals') ? loadPllDeals({ fetcher, log, sinceMonths: opts.dealMonths || 24, now: opts.now || new Date() }).catch(() => null) : null;
+  // Websites listed by HardMoneyHome / Lenderly for lenders that arrive without one (reads cached pages only; the
+  // discovery sources above fill the cache when they run).
+  const directory = opts.directoryLookup === false ? null : (opts.directory || createDirectoryLookup({ fetcher, log, cacheOnly: true }));
 
   async function prepare(entry) {
     const { l } = entry;
@@ -354,13 +426,54 @@ export async function discoverLenders(opts = {}) {
         }
       }
     }
+    // Dated funded deals (PrivateLenderLink transaction pages) for lenders the deal source did not list in this run.
+    const DEALS_LAYER = 'PrivateLenderLink funded deals (profile / name match)';
+    if (!dealsIdx) T('activity', DEALS_LAYER, TOOLS.fetch, 'skipped', 'funded-deal source not used in this run');
+    else if (l.discoveredFrom.some((d) => d.source === 'pll_deals')) T('activity', DEALS_LAYER, TOOLS.fetch, 'skipped', 'already listed with its funded deals');
+    else {
+      const idx = await dealsIdx;
+      const m = idx?.byFunder?.size ? matchDeals(idx, l) : null;
+      if (m) {
+        const e = funderEntry(m.deals, { since: idx.since, now: opts.now || new Date() });
+        absorbEntry(l, e);
+        stats.dealsMatched = (stats.dealsMatched || 0) + 1;
+        T('activity', DEALS_LAYER, TOOLS.fetch, 'found', `${m.deals.length} funded deal${m.deals.length > 1 ? 's' : ''} since ${idx.since}, matched by ${m.method}; latest ${e.activityEvidence[0].detail}`, m.deals[0].url);
+      } else if (!idx || idx.unavailable) T('activity', DEALS_LAYER, TOOLS.fetch, 'failed', 'transaction sitemap unavailable');
+      else T('activity', DEALS_LAYER, TOOLS.fetch, 'none', `no funded deal since ${idx.since} under this name or profile`);
+    }
+    const DIR = 'Directory website lookup (HardMoneyHome / Lenderly)';
     const RES = 'Website resolver (web search)';
-    if (l.website) { T('website', RES, TOOLS.search, 'skipped', `website already known from ${l.discovery?.websiteFrom || 'a directory'}`); return; }
-    if (!resolveWebsites) { T('website', RES, TOOLS.search, 'skipped', 'website search turned off'); return; }
-    if (entry.pre || preBlocked(l, thresholds)) { T('website', RES, TOOLS.search, 'skipped', 'blocked by name/size first, no search spent'); return; }
+    if (l.website) {
+      T('website', DIR, TOOLS.fetch, 'skipped', 'website already known');
+      T('website', RES, TOOLS.search, 'skipped', `website already known from ${l.discovery?.websiteFrom || 'a directory'}`); return;
+    }
+    if (entry.pre || preBlocked(l, thresholds)) {
+      T('website', DIR, TOOLS.fetch, 'skipped', 'blocked by name/size first');
+      T('website', RES, TOOLS.search, 'skipped', resolveWebsites ? 'blocked by name/size first, no search spent' : 'website search turned off'); return;
+    }
     const info = {};
-    const r = await resolveWebsite({ company: l.company, state: l.hq.state || l.discovery.regionState, city: l.hq.city }, { search, log, info })
+    const r = await resolveWebsite({ company: l.company, aliases: l.discovery?.aliases || [], state: l.hq.state || l.discovery.regionState, city: l.hq.city }, { search: resolveWebsites ? search : null, directory, log, info })
       .catch((e) => { info.error = e.message; return null; });
+    const dir = info.directory;
+    if (!directory) T('website', DIR, TOOLS.fetch, 'skipped', 'directory lookup turned off');
+    else if (dir?.found) T('website', DIR, TOOLS.fetch, 'found', `${dir.found.website} listed for "${dir.found.name}" (${dir.found.method})`, dir.found.url);
+    else if (dir?.unavailable) T('website', DIR, TOOLS.fetch, 'skipped', 'no directory pages read yet (sources not run, cache empty)');
+    else if (dir?.rejected) T('website', DIR, TOOLS.fetch, 'rejected', dir.rejected, dir.candidates?.[0]?.url || null);
+    else if (dir?.failed) T('website', DIR, TOOLS.fetch, 'failed', dir.failed);
+    else T('website', DIR, TOOLS.fetch, 'none', 'no directory listing under this name');
+    if (r?.method === 'directory') {
+      l.website = r.website; l.domain = r.domain; l.id = r.domain;
+      l.discovery.websiteFrom = `${r.source} listing (name match)`;
+      l.discoveredFrom.push({ source: r.source, url: r.url, detail: `website ${r.domain} from the ${r.source} listing "${r.title}" (${r.detail})`.slice(0, 300) });
+      stats.websiteFromDirectory = (stats.websiteFromDirectory || 0) + 1;
+      const rec = dir.found;
+      if (rec.hq?.state && !l.hq.state && !l.hq.city) { l.hq = { city: rec.hq.city, state: rec.hq.state, address: rec.hq.address }; T('hq', DIR, TOOLS.fetch, 'found', rec.hq.address || `${rec.hq.city || ''} ${rec.hq.state}`.trim(), rec.url); }
+      const ph = rec.phone ? normalizePhone(rec.phone, 'US') : null;
+      if (ph && !l.contacts.business.phones.some((x) => x.e164 === ph.e164)) l.contacts.business.phones.push({ value: rec.phone, e164: ph.e164, type: ph.type || null, source: rec.source, url: rec.url });
+      T('website', RES, TOOLS.search, 'skipped', 'website found in a directory listing, no search spent');
+      return;
+    }
+    if (!resolveWebsites) { T('website', RES, TOOLS.search, 'skipped', 'website search turned off'); return; }
     if (r) {
       l.website = r.website; l.domain = r.domain; l.id = r.domain;
       l.discovery.websiteFrom = `search (${r.method} match)`;

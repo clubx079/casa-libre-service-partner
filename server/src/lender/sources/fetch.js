@@ -132,11 +132,13 @@ export function createFetcher({ namespace = 'lender-src', minIntervalMs = 1500, 
   }
 
   // trim(html) -> html: keep only the useful part of very large pages in the cache.
-  async function get(url, { ttlDays: ttl = ttlDays, trim = null } = {}) {
+  // cacheOnly: answer from the cache or return null (never touches the network).
+  async function get(url, { ttlDays: ttl = ttlDays, trim = null, cacheOnly = false } = {}) {
     let u;
     try { u = new URL(url); } catch { return null; }
     const cached = readCache(url, ttl);
     if (cached) { stats.cached++; return cached.status >= 400 ? null : { url: cached.url, html: cached.html, status: cached.status, fromCache: true }; }
+    if (cacheOnly) return null;
     if (respectRobots) {
       const rules = await robotsFor(u);
       if (!robotsAllows(rules, u.pathname + u.search)) { stats.blockedByRobots++; log?.(`robots.txt disallows ${url}`); return null; }

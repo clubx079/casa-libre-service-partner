@@ -4,49 +4,117 @@ import * as cheerio from 'cheerio';
 import { findPhoneNumbersInText, parsePhoneNumberFromString } from 'libphonenumber-js/max';
 import { nameParts, sameFullName } from '../people/names.js';
 import { nameOffsets } from '../people/mentions.js';
+import { pageText } from '../../extract.js';
 
-const TYPE = { MOBILE: 'mobile', FIXED_LINE: 'landline', FIXED_LINE_OR_MOBILE: 'landline_or_mobile', TOLL_FREE: 'toll_free', VOIP: 'voip' };
+// Phone type: a US number does not say whether it is a cell, so only the page's own label makes it 'mobile'
+// ("Cell:", "Text us at", vCard TYPE=CELL). Toll-free is part of the number itself. Everything else is 'unknown'.
+const MOBILE_LABEL = /\b(cell(ular)?( phone)?|mobile|text(ing)?( us| me)?|sms)\b/i;
 
-export function toPhone(raw, country = 'US') {
+export function toPhone(raw, country = 'US', label = '') {
   const p = parsePhoneNumberFromString(String(raw || ''), country);
   if (!p || !p.isValid()) return null;
-  return { value: p.formatNational(), e164: p.number, type: TYPE[p.getType()] || 'unknown' };
+  const type = p.getType() === 'TOLL_FREE' ? 'toll_free' : MOBILE_LABEL.test(label || '') ? 'mobile' : 'unknown';
+  return { value: p.formatNational(), e164: p.number, type };
 }
 
 const FAX_BEFORE = /(fax|facsimile|\bf\s*[:.)]|\bfx\b)[\s:.#-]*$/i;
+// Numbers that belong to someone else: the web agency in the footer credit, regulators and hotlines.
+// The label must sit right before the number (no other number in between).
+const OTHER_BEFORE = /\b(web\s*site|web design|designed|developed|built|powered|hosted|marketing|seo)\s+by\b[^\n\d]{0,50}$|\b(nmls consumer access|consumer (complaint|assistance)|complaints?|hotline|department of|division of|commissioner|regulator|attorney general|tty|relay service|suicide|crisis)\b[^\n\d]{0,40}$/i;
+const MOBILE_BEFORE = /\b(cell(ular)?( phone)?|mobile|text(ing)?( us| me)?( at)?|sms)\b[^\d\n]{0,12}$/i;
+const MOBILE_AFTER = /^\s*[([–-]\s*(cell|mobile|call or text|text)\b/i;
 
-/** Phone numbers in a text with fax numbers removed. Exported for tests. */
+// "(801)" and "210-0144" in separate elements end up on separate lines of the page text: join them.
+const joinSplit = (t) => String(t || '').replace(/(\(?\b\d{3}\)?)[ \t.-]*\n\s*(\d{3})[ \t.-]*(?:\n\s*)?(\d{4})\b/g, '$1 $2-$3');
+
+/** Phone numbers in a text with fax numbers and other companies' numbers removed. Exported for tests. */
 export function phonesInText(text, country = 'US') {
-  const t = String(text || '');
+  const t = joinSplit(text);
   const out = [];
   for (const m of findPhoneNumbersInText(t, { defaultCountry: country, v2: true })) {
     if (!m.number?.isValid()) continue;
     const before = t.slice(Math.max(0, m.startsAt - 14), m.startsAt);
     if (FAX_BEFORE.test(before)) continue;
-    const p = toPhone(m.number.number, country);
+    if (OTHER_BEFORE.test(t.slice(Math.max(0, m.startsAt - 90), m.startsAt))) continue;
+    const label = MOBILE_BEFORE.test(t.slice(Math.max(0, m.startsAt - 30), m.startsAt)) || MOBILE_AFTER.test(t.slice(m.endsAt, m.endsAt + 20)) ? 'cell' : '';
+    const p = toPhone(m.number.number, country, label);
     if (p && !out.some((x) => x.e164 === p.e164)) out.push(p);
   }
   return out;
 }
 
-/** tel: links of a page. */
+/** tel: links of a page (any element with a tel: href). */
 export function telLinks($, country = 'US') {
   const out = [];
-  $('a[href^="tel:" i]').each((_, a) => {
+  $('[href^="tel:" i]').each((_, a) => {
     const label = `${$(a).text()} ${$(a).attr('aria-label') || ''} ${$(a).attr('title') || ''}`;
     if (/fax/i.test(label)) return;
-    const p = toPhone(decodeURIComponent(($(a).attr('href') || '').slice(4)).replace(/\s+/g, ''), country);
+    const around = $(a).parent().text().replace(/\s+/g, ' ').slice(0, 120);
+    const mobile = MOBILE_LABEL.test(label) || MOBILE_BEFORE.test(around.split($(a).text().trim())[0] || '');
+    if (/fax/i.test(around) && !/phone|call|tel|office/i.test(around)) return;
+    const p = toPhone(decodeURIComponent(($(a).attr('href') || '').slice(4)).replace(/\s+/g, ''), country, mobile ? 'cell' : '');
     if (p && !out.some((x) => x.e164 === p.e164)) out.push(p);
   });
   return out;
 }
 
-/** Business phones of the site pages: [{ value, e164, type, source:'website', url }] (tel links first). */
+const ORG_TYPE = /organization|business|service|corporation|company|financial|bank|loan|credit|store|place|office|agent|brand|contactpoint|website|webpage/i;
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch { return null; } };
+
+/**
+ * schema.org telephone of the site's own business: JSON-LD (Organization / LocalBusiness / FinancialService,
+ * their contactPoint) and microdata itemprop="telephone". People, reviews and nodes that point to another
+ * domain are left out. Exported for tests.
+ */
+export function schemaPhones($, pageUrl = null, country = 'US') {
+  const out = [];
+  const own = hostOf(pageUrl);
+  const add = (raw, label = '') => { const p = toPhone(raw, country, label); if (p && !out.some((x) => x.e164 === p.e164)) out.push(p); };
+  const walk = (node, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 6) return;
+    if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
+    const types = [].concat(node['@type'] || []).join(' ');
+    if (/person|review|rating|event|offer|product/i.test(types)) return;
+    const link = node.url || node['@id'];
+    const foreign = own && typeof link === 'string' && /^https?:/i.test(link) && hostOf(link) && hostOf(link) !== own;
+    if (!foreign && (ORG_TYPE.test(types) || depth > 0) && node.telephone) for (const t of [].concat(node.telephone)) if (typeof t === 'string') add(t, String(node.contactType || ''));
+    for (const [k, v] of Object.entries(node)) if (k !== 'review' && k !== 'author' && k !== 'employee' && k !== 'founder' && v && typeof v === 'object') walk(v, depth + 1);
+  };
+  $('script[type="application/ld+json" i]').each((_, el) => {
+    try { walk(JSON.parse($(el).contents().text() || $(el).text())); } catch { /* broken JSON-LD */ }
+  });
+  $('[itemprop="telephone"]').each((_, el) => {
+    if ($(el).closest('[itemtype*="Person" i], [itemprop="review"], [itemprop="author"]').length) return;
+    add($(el).attr('content') || $(el).text());
+  });
+  return out;
+}
+
+/** All phones of one page: tel links, schema.org, then the visible text. [{ value, e164, type, how }] */
+export function pagePhones(page, country = 'US') {
+  const $ = cheerio.load(page.html || '');
+  const text = page.text ?? pageText(page.html || '');
+  const out = [];
+  const add = (list, how) => { for (const p of list) if (!out.some((x) => x.e164 === p.e164)) out.push({ ...p, how }); };
+  add(telLinks($, country), 'tel-link');
+  add(schemaPhones($, page.url, country), 'schema');
+  const inText = phonesInText(text, country);
+  // A page that prints many numbers is a list (branches of other companies, a directory): keep only the
+  // header/footer numbers then.
+  if (inText.length > 8) {
+    const edge = $('header, footer, [class*="header" i], [class*="footer" i]').map((_, el) => $(el).text()).get().join('\n');
+    add(phonesInText(edge, country), 'text');
+  } else add(inText, 'text');
+  // A number the page also labels "cell" elsewhere keeps that label.
+  for (const p of out) if (p.type === 'unknown' && inText.some((x) => x.e164 === p.e164 && x.type === 'mobile')) p.type = 'mobile';
+  return out;
+}
+
+/** Business phones of the site pages: [{ value, e164, type, source:'website', url, how }] (tel links first). */
 export function collectSitePhones(pages) {
   const out = [];
   for (const page of pages) {
-    const $ = cheerio.load(page.html);
-    for (const p of [...telLinks($), ...phonesInText(page.text)]) {
+    for (const p of pagePhones(page)) {
       if (!out.some((x) => x.e164 === p.e164)) out.push({ ...p, source: 'website', url: page.url });
     }
   }
@@ -120,7 +188,7 @@ export function parseVcard(text) {
     const key = rawKey.toUpperCase();
     if (key === 'FN') out.name = value;
     else if (key.startsWith('TEL') && !/FAX/.test(key)) {
-      const p = toPhone(value);
+      const p = toPhone(value, 'US', /CELL/.test(key) ? 'cell' : '');
       if (p) out.phones.push({ ...p, kind: /CELL/.test(key) ? 'cell' : /WORK/.test(key) ? 'work' : 'other' });
     } else if (key.startsWith('EMAIL')) out.emails.push(value.toLowerCase());
   }

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { slug } from './schema.js';
+import { pitchGapsText } from './pitch.js';
 import { evaluateRun, formatEvalMarkdown, loadGold } from './eval/run.js';
 
 const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -133,6 +134,9 @@ export function dialerFields(l) {
     emailIsOwner: Boolean(ownerEmail),
     company: l.company,
     title: dm?.title || null,
+    // The rep's pitch (observed gaps only, see pitch.js).
+    pitchOpener: l.pitch?.opener || null,
+    pitchGaps: pitchGapsText(l.pitch),
   };
 }
 
@@ -147,6 +151,8 @@ export const CSV_COLUMNS = [
   ['Grade', (l) => l.score?.grade],
   ['Points', (l) => l.score?.points],
   ['Why They Fit', (l) => l.score?.whyFit],
+  ['pitch_opener', (l, d) => d.pitchOpener],
+  ['pitch_gaps', (l, d) => d.pitchGaps],
   ['Phone Is Owner', (l, d) => yn(d.phoneIsOwner)],
   ['Email Is Owner', (l, d) => yn(d.emailIsOwner)],
   ['Website', (l) => l.website],
@@ -197,6 +203,7 @@ export const CSV_COLUMNS = [
   ['Owner Instagram', (l) => l.ownerSocials?.instagram],
   ['TikTok', (l) => l.socials?.tiktok],
   ['Runs Google Ads', (l) => yn(l.signals?.googleAds?.running)],
+  ['Live Google Ads 30d', (l) => { const g = l.signals?.googleAds; return g?.liveAds30d == null ? null : `${g.liveAds30dAtLeast ? '>=' : ''}${g.liveAds30d}`; }],
   ['Google Ads Evidence', (l) => l.signals?.googleAds?.evidence],
   ['Google Ads Source', (l) => l.signals?.googleAds?.url],
   ['Google Rating', (l) => l.signals?.gbp?.rating],
@@ -215,6 +222,10 @@ export const CSV_COLUMNS = [
   ['Sitemap Pages', (l) => l.signals?.traffic?.sitemapUrls],
   ['Blog Posts', (l) => l.signals?.traffic?.blogPosts],
   ['Newest Blog Post', (l) => l.signals?.traffic?.latestBlogPost],
+  ['Sitemap Last Updated', (l) => l.signals?.traffic?.sitemapLastmod],
+  ['llms.txt', (l) => yn(l.signals?.site?.llmsTxt)],
+  ['HTTPS', (l) => yn(l.signals?.site?.https)],
+  ['Homepage Load Seconds', (l) => l.signals?.site?.loadSeconds],
   ['Domain Registered', (l) => l.signals?.traffic?.domainRegistered],
   ['Traffic Evidence', (l) => (typeof l.signals?.traffic?.evidence === 'string' ? l.signals.traffic.evidence : l.signals?.traffic?.evidence ? JSON.stringify(l.signals.traffic.evidence) : null)],
   ['Site Issues', (l) => (l.signals?.site?.issues || []).join('; ')],

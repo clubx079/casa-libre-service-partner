@@ -70,10 +70,18 @@ export function workspaceApi(uuid, token) {
     lenderGrokImport: (id, answer) => r(`/lender/jobs/${id}/grok-import`, { method: 'POST', body: { answer } }),
     lenderFileUrl: (id, file) => `/api${base}/lender/jobs/${id}/${file}?token=${encodeURIComponent(token)}`,
     lenderSync: (id) => r(`/lender/jobs/${id}/sync`, { method: 'POST' }),
+    // Grok discovery ("find new lenders" jobs for the Grok bot)
+    grokDiscovery: () => r('/lender/grok-discovery'),
+    startGrokDiscovery: (body) => r('/lender/grok-discovery', { method: 'POST', body }),
+    grokDiscoveryRun: (id) => r(`/lender/grok-discovery/${id}`),
+    grokDiscoveryImport: (id, answer) => r(`/lender/grok-discovery/${id}/import`, { method: 'POST', body: { answer } }),
     // Lender leads (Lead Finder DB, this workspace)
     lenderLeads: () => r('/lender/leads'),
     lenderLead: (id) => r(`/lender/leads/${encodeURIComponent(id)}`),
     saveLenderLead: (id, body) => r(`/lender/leads/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
+    lenderBatches: () => r('/lender/batches'),
+    createLenderBatch: (body) => r('/lender/batches', { method: 'POST', body }),
+    lenderBatchUrl: (id, file) => `/api${base}/lender/batches/${encodeURIComponent(id)}/${file}?token=${encodeURIComponent(token)}`,
     exportLenderLeads: async (ids) => {
       const res = await fetch(`/api${base}/lender/leads/export`, {
         method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ ids }),

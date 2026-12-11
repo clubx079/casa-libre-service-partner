@@ -265,7 +265,7 @@ async function runJob(job) {
 // The engine writes files (runs/<workspace>/<date>-<name>/state.json, leads.csv, report.md); when a run ends the
 // lenders are copied to the Lead Finder DB for that workspace (src/lender/leadDb.js). They don't use the daily lead quota. They share the one-at-a-time queue with searches.
 
-export const LENDER_DEFAULTS = { limit: 60, timeBudgetMin: 240, grokMode: 'auto', skipKnown: true };
+export const LENDER_DEFAULTS = { limit: 60, timeBudgetMin: 240, grokMode: 'auto', skipKnown: true, grokDiscover: false, grokDiscoverDays: 7, useGrokCandidates: true };
 const LENDER_STAGES = ['discover', 'qualify', 'signals', 'score', 'people', 'contacts', 'rescore', 'grok', 'rank'];
 const US_STATE = /^[A-Z]{2}$/;
 
@@ -284,7 +284,13 @@ export function lenderJobInput(body = {}) {
   const timeBudgetMin = Math.max(5, Math.min(24 * 60, Math.floor(Number(body.timeBudgetMin) || LENDER_DEFAULTS.timeBudgetMin)));
   const grokMode = ['auto', 'manual', 'off'].includes(body.grokMode) ? body.grokMode : LENDER_DEFAULTS.grokMode;
   const skipKnown = body.skipKnown === undefined ? LENDER_DEFAULTS.skipKnown : Boolean(body.skipKnown);
-  return { value: { name, states, counties: list(body.counties), limit, from, onlyGold, timeBudgetMin, grokMode, skipKnown } };
+  // Grok discovery: send a "find new lenders" job for these states at the start (answers become candidates for the
+  // next run); use pending candidates from earlier discovery runs in this run's discovery.
+  const grokDiscover = Boolean(body.grokDiscover) && !onlyGold && grokMode !== 'off';
+  const days = Math.floor(Number(body.grokDiscoverDays));
+  const grokDiscoverDays = Number.isFinite(days) && days >= 1 ? Math.min(90, days) : LENDER_DEFAULTS.grokDiscoverDays;
+  const useGrokCandidates = body.useGrokCandidates === undefined ? LENDER_DEFAULTS.useGrokCandidates : Boolean(body.useGrokCandidates);
+  return { value: { name, states, counties: list(body.counties), limit, from, onlyGold, timeBudgetMin, grokMode, skipKnown, grokDiscover, grokDiscoverDays, useGrokCandidates } };
 }
 
 export async function createLenderJob({ workspaceUuid, createdBy, input }) {
@@ -350,6 +356,22 @@ async function runLenderJob(job) {
     if (o.skipKnown && !o.onlyGold && !o.from && db.configured) {
       try { excludeIds = await db.knownIds(job.workspaceUuid); log(`skipping ${excludeIds.size} lender ids/domains already in this workspace`); } catch (e) { log(`could not read known lenders: ${e.message}`); }
     }
+    // Grok discovery (see src/lender/grokDiscovery.js): pending candidates from earlier discovery runs join this
+    // run's discovery; optionally a new discovery job is sent now (its answers are for the next run).
+    const disc = await import('./lender/grokDiscovery.js');
+    let picked = [];
+    if (o.useGrokCandidates !== false && !o.onlyGold && !o.from) {
+      try {
+        picked = await disc.pendingCandidates(job.workspaceUuid, { states: o.states, limit: 100, excludeIds });
+        if (picked.length) log(`grok discovery: ${picked.length} pending candidate lenders join this run's discovery`);
+      } catch (e) { log(`grok discovery: could not read candidates: ${e.message}`); }
+    }
+    if (o.grokDiscover && !o.onlyGold && o.grokMode !== 'off') {
+      try {
+        const r = await disc.startGrokDiscovery({ workspaceUuid: job.workspaceUuid, createdBy: job.createdBy, input: { states: o.states, sinceDays: o.grokDiscoverDays }, mode: o.grokMode === 'manual' ? 'manual' : 'auto', fromJobId: job.id, log });
+        log(r.status === 'waiting_manual' ? `grok discovery ${r.id}: written for pasting into Grok (Lender leads page)` : r.status === 'failed' ? `grok discovery not sent: ${r.error}` : `grok discovery ${r.id} sent; new lenders join the next run`);
+      } catch (e) { log(`grok discovery not started: ${e.message}`); }
+    }
     let current = null;
     let lastStats = lenderStats(null, 'starting', t0);
     let tick = 0;
@@ -363,10 +385,15 @@ async function runLenderJob(job) {
     memTimer.unref?.();
     const state = await runLenderPipeline({
       name: o.name, runDir: job.runDir, states: o.states, counties: o.counties, limit: o.limit, from: o.from || null,
-      seedLenders, excludeIds, timeBudgetMs: (o.timeBudgetMin || LENDER_DEFAULTS.timeBudgetMin) * 60000,
+      seedLenders, excludeIds, candidates: picked.length ? picked.map((p) => p.lender) : null,
+      timeBudgetMs: (o.timeBudgetMin || LENDER_DEFAULTS.timeBudgetMin) * 60000,
       grok: { mode: o.grokMode || 'auto' },
       isCancelled: () => l.cancelled, log,
       onStage: (stage, _s, st) => {
+        if (stage === 'discover' && picked.length && st?.done?.discover) {
+          const taken = picked; picked = [];
+          disc.markCandidatesPicked(taken, job.id).catch((e) => log(`grok discovery: candidates not marked: ${e.message}`));
+        }
         current = stage;
         const stats = lenderStats(st, stage, t0);
         lastStats = stats;

@@ -1,7 +1,121 @@
 // Big / national lenders, banks and credit unions that the lead list must drop.
-// applyBlocklist(lender) sets lender.blocked ('big_lender' | 'bank' | 'credit_union') with a note.
+// applyBlocklist(lender) sets lender.blocked ('big_lender' | 'bank' | 'credit_union' | 'not_lender' | 'excluded' |
+// 'lender_board' | 'excluded_area') with a note.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { normCompany, rootDomainOf } from './schema.js';
 import { trace, TOOLS } from './trace.js';
+
+// ---------- exclusions: our client, our own sites, the Lender Board and its area ----------
+
+// Never a lead: our client and our own sites (report §2 step 1). Names compare like BIG_LENDERS (normalized,
+// generic words may trail). Only domains we know for sure are listed; the client is matched by name.
+export const EXCLUDED = [
+  { names: ['united lending'], domains: [], why: 'our client (United Lending)' },
+  { names: ['fund your deal', 'fundyourdeal'], domains: ['fundyourdeal.org'], why: 'our own site (Fund Your Deal)' },
+  { names: ['goldstein lending'], domains: ['goldsteinlending.com'], why: 'our own site (Goldstein Lending)' },
+];
+
+const EXCLUDED_TAIL = /^(capital|lending|lender|lenders|loans?|financial|finance|funding|mortgage|partners|group|services|company|holdings|us|usa|llc|inc)( |$)/;
+
+/** Matching EXCLUDED entry for a name / domain, else null. */
+export function excludedMatch(name, domain) {
+  const d = rootDomainOf(domain);
+  const n = normCompany(name);
+  for (const e of EXCLUDED) {
+    if (d && e.domains.includes(d)) return e;
+    for (const alias of e.names.map(normCompany)) {
+      if (!n) continue;
+      if (n === alias) return e;
+      if (!n.startsWith(alias + ' ')) continue;
+      let rest = n.slice(alias.length + 1);
+      while (rest && EXCLUDED_TAIL.test(rest)) rest = rest.replace(EXCLUDED_TAIL, '').trim();
+      if (!rest) return e;
+    }
+  }
+  return null;
+}
+
+// Miami-Dade County: the existing Lender Board already covers lenders headquartered there (report §2 step 1).
+export const MIAMI_DADE_CITIES = new Set([
+  'miami', 'miami beach', 'north miami', 'north miami beach', 'south miami', 'west miami', 'miami gardens', 'miami lakes', 'miami shores',
+  'miami springs', 'hialeah', 'hialeah gardens', 'homestead', 'florida city', 'coral gables', 'doral', 'aventura', 'cutler bay', 'palmetto bay',
+  'pinecrest', 'sunny isles beach', 'sunny isles', 'key biscayne', 'sweetwater', 'opa-locka', 'opa locka', 'surfside', 'bal harbour',
+  'bay harbor islands', 'north bay village', 'el portal', 'biscayne park', 'medley', 'virginia gardens', 'golden beach', 'indian creek',
+  'kendall', 'west kendall', 'the hammocks', 'kendale lakes', 'tamiami', 'westchester', 'fontainebleau', 'olympia heights', 'richmond west',
+  'three lakes', 'country club', 'brownsville', 'gladeview', 'ojus', 'ives estates', 'leisure city', 'naranja', 'princeton', 'goulds',
+  'richmond heights', 'palmetto estates', 'south miami heights', 'kendall west', 'sunset', 'glenvar heights', 'coral terrace', 'university park',
+  'fisher island', 'west little river', 'pinewood', 'golden glades', 'scott lake', 'westwood lakes', 'redland', 'coconut grove', 'little havana',
+]);
+
+/** Miami-Dade ZIP: 33010-33018, 33030-33035, 33039, 33054-33056, 33090, 33092, 33101-33299. */
+export function isMiamiDadeZip(zip) {
+  const z = Number(String(zip || '').slice(0, 5));
+  if (!Number.isInteger(z) || String(zip || '').length < 5) return false;
+  return (z >= 33010 && z <= 33018) || (z >= 33030 && z <= 33035) || z === 33039 || (z >= 33054 && z <= 33056) || z === 33090 || z === 33092 || (z >= 33101 && z <= 33299);
+}
+
+/** "HQ in Miami-Dade (city / ZIP)" reason when a Florida HQ sits in Miami-Dade County, else null. */
+export function miamiDadeHq(hq) {
+  if (!hq) return null;
+  const addr = String(hq.address || '');
+  const flAddr = /,\s*(FL|Florida)\s+\d{5}/i.test(addr);
+  if (hq.state !== 'FL' && !(hq.state == null && flAddr)) return null;
+  const zip = hq.zip || (addr.match(/\b(\d{5})(?:-\d{4})?\s*(?:,?\s*(?:USA|United States))?\s*$/i) || [])[1];
+  if (zip && isMiamiDadeZip(zip)) return `HQ ZIP ${zip} is in Miami-Dade`;
+  const city = String(hq.city || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (city && MIAMI_DADE_CITIES.has(city)) return `HQ city ${hq.city} is in Miami-Dade`;
+  return null;
+}
+
+const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const LENDER_BOARD_FILE = path.join(serverRoot, 'data', 'lender_board_keys.json');
+const lbCache = new Map(); // file -> { mtimeMs, keys }
+const phoneKey = (p) => { const d = String(p || '').replace(/\D/g, ''); const t = d.length === 11 && d[0] === '1' ? d.slice(1) : d; return t.length === 10 ? t : null; };
+
+/**
+ * Lender Board export (domains + phones): { domains: Set, phones: Set, file } or null when the file is absent.
+ * File format: {"domains": ["acme.com", ...], "phones": ["3055551234", ...]}. Path: env LENDER_BOARD_KEYS or
+ * server/data/lender_board_keys.json. Re-read when the file changes.
+ */
+export function loadLenderBoardKeys(file = process.env.LENDER_BOARD_KEYS || LENDER_BOARD_FILE) {
+  let st;
+  try { st = fs.statSync(file); } catch { return null; }
+  const hit = lbCache.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs) return hit.keys;
+  let keys = null;
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    keys = {
+      file,
+      domains: new Set((j.domains || []).map((d) => rootDomainOf(String(d).includes('://') ? d : `http://${d}`)).filter(Boolean)),
+      phones: new Set((j.phones || []).map(phoneKey).filter(Boolean)),
+    };
+  } catch (e) { keys = { file, domains: new Set(), phones: new Set(), error: e.message }; }
+  lbCache.set(file, { mtimeMs: st.mtimeMs, keys });
+  return keys;
+}
+
+/** Every phone number on a lender record (business, owner, website). */
+function lenderPhones(l) {
+  const c = l.contacts || {};
+  const vals = [
+    ...(c.business?.phones || []).flatMap((p) => [p?.e164, p?.value]),
+    c.owner?.phone?.e164, c.owner?.phone?.value, typeof c.owner?.phone === 'string' ? c.owner.phone : null,
+    ...(l.signals?.site?.phones || []).map((p) => (typeof p === 'string' ? p : p?.e164 || p?.value)),
+  ];
+  return [...new Set(vals.map(phoneKey).filter(Boolean))];
+}
+
+/** { by: 'domain' | 'phone', value } when the lender is on the Lender Board export, else null. */
+export function lenderBoardMatch(lender, keys = loadLenderBoardKeys()) {
+  if (!keys) return null;
+  const d = rootDomainOf(lender.domain || lender.website);
+  if (d && keys.domains.has(d)) return { by: 'domain', value: d };
+  const p = lenderPhones(lender).find((x) => keys.phones.has(x));
+  return p ? { by: 'phone', value: p } : null;
+}
 
 // National private / DSCR / fix-and-flip / non-QM lenders, retail mortgage giants and aggregators.
 // names: compared after normCompany() (lowercase, no punctuation, no LLC/Inc/Group); a lender matches
@@ -210,7 +324,9 @@ export function sizeVerdict(lender, opts = {}) {
 
 /**
  * Sets lender.blocked (never clears an existing block) for big/national lenders, banks and credit
- * unions (by name or domain) and for size. Returns the same lender.
+ * unions (by name or domain) and for size; first our client / own sites (excluded), the Lender Board export
+ * (lender_board) and Miami-Dade HQs (excluded_area). Returns the same lender.
+ * opts.lenderBoard: keys from loadLenderBoardKeys() (default: read the file; null = none).
  * opts.traceStage ('discover' | 'qualify'): record each rule's outcome in the research trail (field 'blocked').
  */
 export function applyBlocklist(lender, opts = {}) {
@@ -218,6 +334,36 @@ export function applyBlocklist(lender, opts = {}) {
   const T = (layer, result, detail) => { if (stage) trace(lender, { stage, field: 'blocked', layer, tool: TOOLS.rules, result, detail }); };
   if (lender.blocked) { T('Blocklist rules', 'skipped', `already blocked as ${lender.blocked}`); return lender; }
   const names = [lender.company, ...(lender.discovery?.aliases || [])];
+  for (const n of names) {
+    const e = excludedMatch(n, lender.domain);
+    if (e) {
+      lender.blocked = 'excluded';
+      lender.notes.push(`blocklist: ${e.why}`);
+      T('Excluded list (our client, our own sites)', 'blocked', `${e.why}: "${n}"${lender.domain ? ` / ${lender.domain}` : ''}`);
+      return lender;
+    }
+  }
+  T('Excluded list (our client, our own sites)', 'none', `not our client or one of our sites (${EXCLUDED.length} entries)`);
+  const lbKeys = opts.lenderBoard === undefined ? loadLenderBoardKeys() : opts.lenderBoard;
+  if (!lbKeys) T('Lender Board (existing list)', 'skipped', 'no Lender Board export loaded (server/data/lender_board_keys.json)');
+  else {
+    const m = lenderBoardMatch(lender, lbKeys);
+    if (m) {
+      lender.blocked = 'lender_board';
+      lender.notes.push(`blocklist: already on the Lender Board (same ${m.by} ${m.value})`);
+      T('Lender Board (existing list)', 'blocked', `already on the Lender Board: same ${m.by} ${m.value}`);
+      return lender;
+    }
+    T('Lender Board (existing list)', 'none', `no domain or phone on the Lender Board export (${lbKeys.domains.size} domains, ${lbKeys.phones.size} phones)`);
+  }
+  const md = miamiDadeHq(lender.hq);
+  if (md) {
+    lender.blocked = 'excluded_area';
+    lender.notes.push(`blocklist: ${md} (the Lender Board covers Miami-Dade)`);
+    T('Miami-Dade HQ rule (Lender Board area)', 'blocked', `${md}; the Lender Board already covers Miami-Dade`);
+    return lender;
+  }
+  T('Miami-Dade HQ rule (Lender Board area)', 'none', lender.hq?.state ? `HQ ${[lender.hq.city, lender.hq.state].filter(Boolean).join(', ')} is not in Miami-Dade` : 'HQ not known yet');
   for (const n of names) {
     const b = bigLenderMatch(n, lender.domain);
     if (b) {

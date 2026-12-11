@@ -93,7 +93,7 @@ export default function Lenders({ api }) {
 }
 
 function StartRun({ api, defaults, onStarted }) {
-  const [form, setForm] = useState({ name: '', states: 'FL, TX', limit: '', grokMode: 'auto', onlyGold: false })
+  const [form, setForm] = useState({ name: '', states: 'FL, TX', limit: '', grokMode: 'auto', onlyGold: false, grokDiscover: false })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
@@ -122,6 +122,9 @@ function StartRun({ api, defaults, onStarted }) {
         <div className="flex flex-col gap-2">
           <label className="flex items-center gap-2 text-[12px] text-body">
             <input type="checkbox" checked={form.onlyGold} onChange={set('onlyGold')} /> Gold set only (accuracy check)
+          </label>
+          <label className="flex items-center gap-2 text-[12px] text-body" title="Sends a 'find new lenders' job for these states to the Grok bot (X posts and web, last 7 days). New lenders it finds join the next run.">
+            <input type="checkbox" checked={form.grokDiscover} onChange={set('grokDiscover')} disabled={form.onlyGold || form.grokMode === 'off'} /> Also ask Grok for new lenders
           </label>
           <Button variant="primary" type="submit" loading={busy}>Start run</Button>
         </div>

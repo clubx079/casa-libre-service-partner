@@ -4,7 +4,11 @@ import { rootDomain } from '../extract.js';
 
 export const STAGES = ['discover', 'qualify', 'signals', 'score', 'people', 'contacts', 'grok'];
 export const LENDER_TYPES = ['direct_lender', 'broker', 'bank', 'credit_union', 'not_lender', 'unknown'];
-export const BLOCK_REASONS = ['big_lender', 'bank', 'credit_union', 'broker', 'not_lender', 'duplicate'];
+// excluded: our client / our own sites; lender_board: already on the Lender Board export; excluded_area: HQ in Miami-Dade (Lender Board area).
+export const BLOCK_REASONS = ['big_lender', 'bank', 'credit_union', 'broker', 'not_lender', 'duplicate', 'excluded', 'lender_board', 'excluded_area'];
+// Kinds of activity evidence, strongest first (report §3.3): a dated funded deal, a recorded / published loan count
+// (activity.byRegion), a license status (e.g. California DRE threshold broker list), recent site activity.
+export const ACTIVITY_EVIDENCE = ['funded_deal', 'loan_count', 'license_status', 'site_recency'];
 export const EMAIL_STATUSES = ['verified', 'risky', 'catch_all', 'guess', 'invalid', 'unknown'];
 
 const isPlainObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);

@@ -28,7 +28,22 @@ export function parseSearchCreatives(body) {
     if (l && (!last || l > last)) last = l;
     if (c?.['12']) advertisers.add(String(c['12']));
   }
-  return { creativesOnPage: list.length, firstShown: toIso(first), lastShown: toIso(last), advertisers: [...advertisers] };
+  // Last-shown day of every ad on the page: how many ran in the last 30 days is counted in combineAds().
+  const lastShownDays = list.map((c) => toIso(Number(c?.['7']?.['1']) || null)).filter(Boolean);
+  return { creativesOnPage: list.length, firstShown: toIso(first), lastShown: toIso(last), advertisers: [...advertisers], lastShownDays };
+}
+
+/**
+ * Pure: live ads in the last 30 days, from the per-ad last-shown days of the Transparency Center page.
+ * The page lists the first ~40 ads only: when every listed ad is live and the total is bigger, the count
+ * is a lower bound (atLeast). Returns { count, atLeast } or null when the page gave no per-ad dates.
+ */
+export function liveAdsLast30(atc, { now = new Date(), total = null } = {}) {
+  const days = atc?.rpc?.lastShownDays;
+  if (total === 0) return { count: 0, atLeast: false };
+  if (!Array.isArray(days) || !days.length) return null;
+  const live = days.filter((d) => (now - new Date(d)) / 86400000 <= RECENT_DAYS).length;
+  return { count: live, atLeast: live === days.length && total != null && total > days.length };
 }
 
 /** Pure: read the "N ads" / "No ads found" line of the rendered page text. */
@@ -89,12 +104,15 @@ export function combineAds(domain, atc, tags, { now = new Date() } = {}) {
   const url = domain ? ATC_URL(domain) : null;
   const aw = tags?.googleAds && tags.googleAds !== false ? tags.googleAds : null;
   const tagNote = aw ? ` Site has a Google Ads tag (${aw === 'conversion-tag' ? 'conversion tag' : aw}).` : tags && tags.googleAds === false ? ' No Google Ads tag on the site.' : '';
-  const base = { url, adCount: null, lastShown: null, firstShown: null, advertisers: [], adsTag: aw, basis: null, recentlyRan: null };
+  // liveAds30d: ads shown in the last 30 days (null = not known); liveAds30dAtLeast: the count is a lower bound.
+  const base = { url, adCount: null, lastShown: null, firstShown: null, advertisers: [], adsTag: aw, basis: null, recentlyRan: null, liveAds30d: null, liveAds30dAtLeast: false };
   if (atc?.ok) {
     const n = atc.count?.count ?? (atc.rpc?.creativesOnPage || 0);
     const last = atc.rpc?.lastShown || null;
     const ageDays = last ? Math.floor((now - new Date(last)) / 86400000) : null;
-    const facts = { ...base, adCount: n, lastShown: last, firstShown: atc.rpc?.firstShown || null, advertisers: atc.rpc?.advertisers || [], basis: 'transparency_center' };
+    const live = liveAdsLast30(atc, { now, total: n });
+    const facts = { ...base, adCount: n, lastShown: last, firstShown: atc.rpc?.firstShown || null, advertisers: atc.rpc?.advertisers || [], basis: 'transparency_center',
+      liveAds30d: live ? live.count : ageDays != null && ageDays > RECENT_DAYS ? 0 : null, liveAds30dAtLeast: Boolean(live?.atLeast) };
     if (n > 0) {
       const recent = ageDays == null ? true : ageDays <= RECENT_DAYS;
       const who = facts.advertisers.length ? ` by ${facts.advertisers.slice(0, 3).join(', ')}` : '';
@@ -102,7 +120,7 @@ export function combineAds(domain, atc, tags, { now = new Date() } = {}) {
         ...facts,
         running: recent,
         recentlyRan: !recent,
-        evidence: `Google Ads Transparency Center (US): ${atc.count?.label || n + ' ads'} pointing to ${domain}${who}${last ? `, last shown ${last}` : ''}${recent ? '' : ` (none in the last ${RECENT_DAYS} days)`}.${tagNote}`,
+        evidence: `Google Ads Transparency Center (US): ${atc.count?.label || n + ' ads'} pointing to ${domain}${who}${last ? `, last shown ${last}` : ''}${recent ? (facts.liveAds30d != null ? `; ${facts.liveAds30dAtLeast ? 'at least ' : ''}${facts.liveAds30d} shown in the last ${RECENT_DAYS} days` : '') : ` (none in the last ${RECENT_DAYS} days)`}.${tagNote}`,
       };
     }
     return {

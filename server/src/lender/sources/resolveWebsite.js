@@ -84,12 +84,23 @@ export function pickWebsite(results, company) {
 }
 
 /**
- * Resolve a website for a company. Cached by company+state (also negative results).
- * Returns { website, domain, method, url, query } or null.
+ * Resolve a website for a company: first the lender directories that list websites (opts.directory, a
+ * createDirectoryLookup() object: free, no search), then the web search. Search results are cached by
+ * company+state (also negative results). search: null = directories only.
+ * Returns { website, domain, method, url, query?, source?, detail? } or null.
  */
-export async function resolveWebsite({ company, state, city }, { search = freeSearch, log, info = {} } = {}) {
-  // info (optional, filled for the research trail): { cached, unavailable, queries }
+export async function resolveWebsite({ company, state, city, aliases = [] }, { search = freeSearch, directory = null, log, info = {} } = {}) {
+  // info (optional, filled for the research trail): { cached, unavailable, queries, directory, skippedSearch }
   if (!company) return null;
+  if (directory) {
+    const d = await directory.lookup({ company, aliases, state, city }).catch((e) => ({ failed: e.message }));
+    info.directory = d;
+    if (d?.found) {
+      const f = d.found;
+      return { website: new URL(f.website).origin + '/', domain: f.domain, method: 'directory', url: f.url, title: f.name, source: f.source, detail: f.method };
+    }
+  }
+  if (search === null) { info.skippedSearch = true; return null; }
   const key = `${normCompany(company)}|${state || ''}`;
   const cached = jsonCacheGet('lender-website', key, 60);
   // Re-check cached hits against the current matching rules (they were tightened over time).

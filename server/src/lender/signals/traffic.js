@@ -271,6 +271,7 @@ export async function collectTraffic(lender, { siteUrl, reachable } = {}) {
     sitemapUrls: sitemap?.found ? sitemap.urls : sitemap ? 0 : null,
     blogPosts: sitemap?.found ? sitemap.blogPosts : null,
     latestBlogPost: sitemap?.latestBlogPost || null,
+    sitemapLastmod: sitemap?.latestLastmod || null, // newest <lastmod> of any page in the sitemap
     footprintPoints: t.footprintPoints,
     monthlyVisits: null, // no free source measures visits for small sites; never estimated (see header)
     urls: [meta && `https://tranco-list.eu/list/${meta.id}/1000000`, ccMeta && releasePage(ccMeta.release), wayback?.url, rdap?.url, sitemap?.url].filter(Boolean),

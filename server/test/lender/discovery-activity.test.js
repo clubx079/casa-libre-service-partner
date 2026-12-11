@@ -146,16 +146,17 @@ describe('discover + qualify research trail (offline fixtures)', () => {
     expect(site.find((e) => /Website resolver/.test(e.layer))).toMatchObject({ result: 'skipped' });
     expect(traceFor(sov, 'hq').some((e) => e.result === 'found')).toBe(true);
     const act = traceFor(sov, 'activity');
-    expect(act.at(-1)).toMatchObject({ layer: 'sfranalytics profile (name match)', result: 'found', url: 'https://sfranalytics.com/lenders/soviero-capital-llc' });
+    expect(act.find((e) => e.layer === 'sfranalytics profile (name match)')).toMatchObject({ result: 'found', url: 'https://sfranalytics.com/lenders/soviero-capital-llc' });
+    expect(act.at(-1)).toMatchObject({ layer: 'PrivateLenderLink funded deals (profile / name match)', result: 'skipped' });
     const blocked = traceFor(sov, 'blocked').map((e) => e.layer);
-    expect(blocked).toEqual(['Big-lender / marketplace list', 'Bank / credit-union name rule', 'Non-lender name rule', 'Size rule (recorded loans, states)']);
+    expect(blocked).toEqual(['Excluded list (our client, our own sites)', 'Lender Board (existing list)', 'Miami-Dade HQ rule (Lender Board area)', 'Big-lender / marketplace list', 'Bank / credit-union name rule', 'Non-lender name rule', 'Size rule (recorded loans, states)']);
     // Activity is decided before the block rules run (the size rule needs it).
     const idx = (pred) => sov.trace.findIndex(pred);
     expect(idx((e) => e.layer === 'sfranalytics profile (name match)')).toBeLessThan(idx((e) => e.layer === 'Size rule (recorded loans, states)'));
 
     // A big lender: blocked by the list, never searched.
     const kiavi = (await discoverLenders(discoverOpts({ fetcher: fetcherFor(pages), includeBlocked: true }))).find((l) => /kiavi/i.test(l.company));
-    expect(traceFor(kiavi, 'blocked')[0]).toMatchObject({ result: 'blocked', layer: 'Big-lender / marketplace list' });
+    expect(traceFor(kiavi, 'blocked').find((e) => e.result === 'blocked')).toMatchObject({ result: 'blocked', layer: 'Big-lender / marketplace list' });
     expect(traceFor(kiavi, 'website').find((e) => /resolver/.test(e.layer))).toMatchObject({ result: 'skipped' });
 
     // Qualify on the lender's own site.
@@ -213,10 +214,11 @@ describe('AAPL member listing pages (website, phone, HQ without a web search)', 
     expect(p).toMatchObject({ domain: 'perfectocapital.com', id: 'perfectocapital.com', hq: { city: 'El Segundo', state: 'CA' } });
     expect(p.contacts.business.phones[0]).toMatchObject({ e164: '+13102311270', source: 'aapl' });
     expect(searched.some((q) => /perfecto/i.test(q))).toBe(false);
-    expect(traceFor(p, 'website').map((e) => [e.layer, e.result])).toEqual([['AAPL member list (TX)', 'none'], ['AAPL member listing page', 'found'], ['Website resolver (web search)', 'skipped']]);
+    expect(traceFor(p, 'website').map((e) => [e.layer, e.result])).toEqual([['AAPL member list (TX)', 'none'], ['AAPL member listing page', 'found'], ['Directory website lookup (HardMoneyHome / Lenderly)', 'skipped'], ['Website resolver (web search)', 'skipped']]);
     // A listing that did not load is recorded as failed, then the web search runs.
     const stadia = lenders.find((l) => l.company === 'Stadia Capital Group');
-    expect(traceFor(stadia, 'website').map((e) => e.result)).toEqual(['none', 'failed', 'none']);
+    // The directory lookup has no cached directory pages in this test (skipped), then the web search runs.
+    expect(traceFor(stadia, 'website').map((e) => e.result)).toEqual(['none', 'failed', 'skipped', 'none']);
   });
 });
 

@@ -126,6 +126,12 @@ How the engine works, stage by stage: [ENGINE.md](ENGINE.md).
 - Each workspace sees only its own lenders; deleting a workspace deletes its lenders too.
 - Command line (for runs made outside the app): `node scripts/lender/run.js --name friday --states FL,TX --limit 60`,
   then `node scripts/lender/push-db.js <run> --workspace <uuid>` to load it into a workspace.
+- Hand-built lists (e.g. Hamza's 62-column CSV): `node scripts/lender/import-csv-leads.js <file.csv> --workspace <uuid>`
+  is a DRY RUN (inserts, merges with the fields they add, skips with why); `--apply` writes. Duplicates (same website
+  domain or any 10-digit phone) only get our empty fields filled. `node scripts/lender/bench-hamza.js <file.csv>
+  --workspace <uuid>` reports how many of the list's fit 4-5 leads the engine already has, and our grade for them.
+- Rep batches: Lender leads page -> "Make batch" (20 leads with a phone, one time zone, best first; a lead is never
+  batched twice, stored in `lender_leads.rep_batch` + `lender_rep_batches`) -> printable call sheet / CSV per batch.
 
 ### Lead Finder DB setup (once)
 
@@ -135,12 +141,20 @@ In the Lead Finder project's SQL editor run, in order:
 2. `sql/002_workspaces.sql` (adds the workspace to every row; rows loaded before it get workspace `''`)
 3. `sql/003_workspaces_table.sql` (table `workspaces`)
 4. `sql/004_app_tables.sql` (logins, searches, search leads, daily quota; the server will not start without them)
+5. `sql/005_rep_batches.sql` (rep batches; only the batch buttons need it)
 
 ### Grok bot
 
 The engine sends A/B lenders to the Grok bot (`GROK_BOT_WEBHOOK_URL` + `GROK_BOT_KEY`) with a one-time token and the
 address to report to: `LEADGEN_PUBLIC_URL` + `/api/lender/grok-report`. Without a public URL it writes the prompt
 to `grok-job.txt` instead and the answer can be pasted on the run.
+
+Discovery ("Find new lenders with Grok" on the Lender leads page, or "Also ask Grok for new lenders" on a run) sends
+the same bot a job to find lenders posting new deals on X ("just funded", "now lending in <state>") and on the open
+web, by state and city, for the last N days. Same webhook, token and report address. Lenders already in the
+workspace get the dated posts added to their lead (`grokActivity` + research trail); new lenders are saved as
+candidates and the next lender run for their state researches them. Discovery runs and candidates are kept in the
+Lead Finder DB (`app_jobs` type `grok_discovery`, `app_search_leads`), so a redeploy does not lose them. No new SQL.
 
 ## First workspace from the environment
 

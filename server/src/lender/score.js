@@ -22,6 +22,7 @@ export const WEIGHTS = {
   // Size claims on the lender's own site: >= bigBillions funded or a public company = big lender (C).
   scale: { bigBillions: 5, big: -20, largeBillions: 1, large: -5 },
   bigAds: 50, // >= this many ads in the Transparency Center = heavy advertiser
+  liveAdsHeavy: 10, // >= this many live ads in the last 30 days = already markets heavily (grade C)
   thresholds: { A: 45, B: 15 },
   aMaxReviews: 50,
 };
@@ -81,7 +82,13 @@ export function computeScore(lender, W = WEIGHTS) {
   // --- Google Ads ---
   const ads = s.googleAds || {};
   if (ads.running === false) add(ads.recentlyRan ? W.ads.stoppedRecently : W.ads.notRunning, ads.recentlyRan ? `ran Google Ads before but none in the last 30 days (last ${ads.lastShown})` : 'not running Google Ads');
-  else if (ads.running === true) { add(W.ads.running, `running Google Ads${has(ads.adCount) ? ` (${ads.adCount} ads)` : ''}`); notA.push('runs Google Ads'); }
+  else if (ads.running === true) {
+    const live = has(ads.liveAds30d) ? `${ads.liveAds30dAtLeast ? 'at least ' : ''}${ads.liveAds30d} live in the last 30 days` : null;
+    add(W.ads.running, `running Google Ads${has(ads.adCount) ? ` (${ads.adCount} ads${live ? `, ${live}` : ''})` : live ? ` (${live})` : ''}`);
+    // Any live ads: at most B. 10+ live ads in the last 30 days: they already market heavily, C.
+    notA.push('runs Google Ads');
+    if ((ads.liveAds30d ?? 0) >= W.liveAdsHeavy) caps.push(`already markets heavily: ${ads.liveAds30dAtLeast ? 'at least ' : ''}${ads.liveAds30d} live Google ads in the last 30 days`);
+  }
   else notA.push('Google Ads status unknown');
 
   // --- Google reviews ---
@@ -243,6 +250,7 @@ Reply with the sentence only.`;
  * opts: { llm?: boolean (default true) }
  */
 import { trace, clearTrace, TOOLS } from './trace.js';
+import { buildPitch } from './pitch.js';
 
 export async function scoreLender(lender, opts = {}) {
   fillHq(lender); fillRecency(lender);
@@ -257,5 +265,10 @@ export async function scoreLender(lender, opts = {}) {
     detail: `grade ${r.grade}, ${r.points} points: ${[...r.reasons.slice(0, 6), ...r.caps.map((c) => `capped to C: ${c}`)].join('; ')}` });
   trace(lender, { stage: 'score', field: 'grade', layer: 'Why-they-fit sentence', tool: whySource === 'claude' ? TOOLS.claude : TOOLS.rules,
     result: whyFit ? 'found' : 'none', detail: whyFit ? `${whySource === 'claude' ? 'written by Claude' : 'template (Claude not used or unavailable)'}` : 'no sentence' });
+  // Pitch for the rep: opener + numbered gaps, only from observed facts (see pitch.js).
+  lender.pitch = buildPitch(lender);
+  trace(lender, { stage: 'score', field: 'grade', layer: 'Pitch (opener + what to pitch)', tool: TOOLS.rules,
+    result: lender.pitch.gaps.length ? 'found' : 'none',
+    detail: lender.pitch.gaps.length ? `${lender.pitch.gaps.length} observed gap(s): ${lender.pitch.gaps.map((g) => `${g.fact} [${g.source}]`).join('; ')}` : 'no gap observed (site, ads, reviews, sitemap and llms.txt checks show nothing to pitch, or were not readable)' });
   return lender;
 }

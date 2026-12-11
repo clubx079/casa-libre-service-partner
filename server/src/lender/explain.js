@@ -112,6 +112,8 @@ function rebuilt(l, field) {
     case 'google_ads': {
       const g = l.signals?.googleAds;
       if (g) add('Google Ads check', TOOLS.browser, g.running == null ? 'none' : g.basis === 'transparency_center' ? 'confirmed' : 'found', g.evidence, g.url);
+      // liveAds30d: ads the Transparency Center shows as last seen within 30 days (10+ = already markets heavily, grade C).
+      if (g?.liveAds30d != null) add('Live ads in the last 30 days', TOOLS.browser, g.liveAds30d > 0 ? 'found' : 'none', `${g.liveAds30dAtLeast ? 'at least ' : ''}${g.liveAds30d} ad(s) last shown within 30 days${g.liveAds30d >= 10 ? ' (10+: already markets heavily, graded C)' : g.liveAds30d > 0 ? ' (any live ads: at most grade B)' : ''}`, g.url);
       break;
     }
     case 'google_profile': {
@@ -128,11 +130,18 @@ function rebuilt(l, field) {
     case 'marketing': {
       const s = l.signals?.site;
       if (s) add('Lender website pages', TOOLS.fetch, s.reachable ? 'found' : s.reachable === false ? 'failed' : 'none', s.evidence || [s.https ? 'https' : null, s.hasForm ? 'form' : null, s.hasApply ? 'apply button' : null].filter(Boolean).join(', '), l.website);
+      // llmsTxt: /llms.txt published (true/false; null = not checked). loadSeconds: time to download the homepage HTML.
+      if (s?.llmsTxt != null) add('/llms.txt file (for AI assistants)', TOOLS.fetch, s.llmsTxt ? 'found' : 'none', s.llmsTxt ? 'the site publishes /llms.txt' : 'no /llms.txt on the site', s.llmsTxtUrl);
+      if (s?.loadSeconds != null) add('Homepage download time', TOOLS.fetch, 'found', `${s.loadSeconds}s to download the homepage HTML`, s.url);
+      // traffic.sitemapUrls / sitemapLastmod: pages listed in the sitemap and the newest <lastmod> date.
+      if (l.signals?.traffic?.sitemapUrls != null) add('Sitemap', TOOLS.fetch, l.signals.traffic.sitemapUrls ? 'found' : 'none', l.signals.traffic.sitemapUrls ? `${l.signals.traffic.sitemapUrls} pages${l.signals.traffic.sitemapLastmod ? `, newest update ${l.signals.traffic.sitemapLastmod}` : ''}` : 'no sitemap');
       break;
     }
     case 'grade':
       if (l.score?.grade) add('Scoring rules (points)', TOOLS.rules, 'found', `grade ${l.score.grade}, ${l.score.points} points: ${(l.score.reasons || []).slice(0, 6).join('; ')}`);
       if (l.score?.whyFit) add('Why-they-fit sentence', l.score.whySource === 'claude' ? TOOLS.claude : TOOLS.rules, 'found', l.score.whySource === 'claude' ? 'written by Claude' : 'template');
+      // pitch: opener + numbered gaps for the rep, built only from observed facts (pitch.js).
+      if (l.pitch) add('Pitch (opener + what to pitch)', TOOLS.rules, l.pitch.gaps?.length ? 'found' : 'none', l.pitch.gaps?.length ? `${l.pitch.gaps.length} observed gap(s): ${l.pitch.gaps.map((g) => `${g.fact} [${g.source}]`).join('; ')}` : 'no gap observed');
       break;
     case 'blocked':
       add('Qualify rules', TOOLS.rules, l.blocked ? 'rejected' : 'found', l.blocked ? `blocked: ${label(typeof l.blocked === 'object' ? l.blocked.reason || JSON.stringify(l.blocked) : l.blocked)}` : 'kept (small direct lender)');

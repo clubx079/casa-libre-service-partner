@@ -2,7 +2,7 @@
 const UNIQUE = {
   app_admins: [['email']], workspaces: [['uuid']], app_users: [['id'], ['email']], app_jobs: [['id']],
   app_search_leads: [['seq']], app_usage: [['workspace_uuid', 'day']],
-  lender_leads: [['workspace_uuid', 'id']], lender_lead_runs: [['workspace_uuid', 'name']],
+  lender_leads: [['workspace_uuid', 'id']], lender_lead_runs: [['workspace_uuid', 'name']], lender_rep_batches: [['workspace_uuid', 'id']],
 };
 
 // Columns of each table (sql/001-004): writes with any other column fail like PostgREST does (PGRST204).
@@ -44,6 +44,20 @@ function match(row, col, expr) {
   }
 }
 
+// select=... is only applied when it has a JSON path (alias:data->key); otherwise whole rows come back.
+function project(row, select) {
+  if (!select || !select.includes('->')) return { ...row };
+  const out = {};
+  for (const part of select.split(',')) {
+    const [alias, expr] = part.includes(':') ? part.split(':') : [null, part];
+    const m = expr.match(/^([a-z_0-9]+)(?:->>?([a-zA-Z_0-9]+))?$/);
+    if (!m) throw new Error(`fake postgrest: select ${part}`);
+    const v = m[2] ? (row[m[1]] && typeof row[m[1]] === 'object' ? row[m[1]][m[2]] ?? null : null) : row[m[1]];
+    out[alias || m[2] || m[1]] = v === undefined ? null : JSON.parse(JSON.stringify(v));
+  }
+  return out;
+}
+
 export function createFakePostgrest(host = 'db.example.test') {
   const tables = {};
   const t = (name) => (tables[name] ||= []);
@@ -74,7 +88,7 @@ export function createFakePostgrest(host = 'db.example.test') {
     const badCol = cols && body && (Array.isArray(body) ? body : [body]).flatMap(Object.keys).find((k) => !cols.includes(k));
     if (badCol) return reply(400, { code: 'PGRST204', message: `Could not find the '${badCol}' column of '${name}' in the schema cache` });
     const params = [...u.searchParams.entries()];
-    const filters = params.filter(([k]) => !['select', 'order', 'limit', 'on_conflict'].includes(k));
+    const filters = params.filter(([k]) => !['select', 'order', 'limit', 'offset', 'on_conflict'].includes(k));
     let rows = t(name).filter((r) => filters.every(([c, e]) => match(r, c, e)));
 
     if (method === 'GET') {
@@ -85,7 +99,8 @@ export function createFakePostgrest(host = 'db.example.test') {
       }
       const total = rows.length;
       const limit = Number(u.searchParams.get('limit')) || rows.length;
-      const out = rows.slice(0, limit).map((r) => ({ ...r }));
+      const offset = Number(u.searchParams.get('offset')) || 0;
+      const out = rows.slice(offset, offset + limit).map((r) => project(r, u.searchParams.get('select')));
       return reply(200, out, prefer.includes('count=exact') ? { 'content-range': `0-${Math.max(out.length - 1, 0)}/${total}` } : {});
     }
     if (method === 'POST') {

@@ -126,7 +126,7 @@ describe('google ads', () => {
     expect(r.creativesOnPage).toBeGreaterThan(10);
     expect(r.advertisers).toContain('Lendinghome');
     expect(r.lastShown).toMatch(/^2026-/);
-    expect(ads.parseSearchCreatives('{}')).toEqual({ creativesOnPage: 0, firstShown: null, lastShown: null, advertisers: [] });
+    expect(ads.parseSearchCreatives('{}')).toEqual({ creativesOnPage: 0, firstShown: null, lastShown: null, advertisers: [], lastShownDays: [] });
   });
 
   it('reads the visible ads count', () => {

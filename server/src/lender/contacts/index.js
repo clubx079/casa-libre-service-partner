@@ -4,7 +4,7 @@
 import * as cheerio from 'cheerio';
 import { extractWhatsApp, isGenericEmail } from '../../extract.js';
 import { cachedFetch } from '../people/cache.js';
-import { loadLenderSite } from '../people/site.js';
+import { loadLenderSite, renderSitePage } from '../people/site.js';
 import { findSecPeople } from '../people/sec.js';
 import { findAaplListing } from '../people/aapl.js';
 import { applyResearch } from '../research.js';
@@ -27,12 +27,41 @@ function addPhone(list, p) {
   return false;
 }
 
+const CONTACT_PAGE = /contact|about|locations?|offices?|reach|get-in-touch|connect/i;
+const pathOf = (u) => { try { return new URL(u).pathname; } catch { return ''; } };
+
 const list = (arr, n = 4) => { const a = [...new Set(arr)]; return a.length > n ? `${a.slice(0, n).join(', ')} (+${a.length - n} more)` : a.join(', '); };
 
 /** Trail for a lender whose contacts stage did not run (pipeline: lender already capped to C). */
 export function traceContactsSkipped(lender, reason) {
   clearTrace(lender, STAGE);
   for (const field of FIELDS) trace(lender, { stage: STAGE, field, layer: 'Contacts stage', tool: TOOLS.rules, result: 'skipped', detail: reason });
+  // The site's own number the signals stage already read costs nothing: keep it even on a lead we do not search.
+  const sig = signalsSitePhones(lender);
+  if (sig.length) {
+    lender.contacts = lender.contacts || {};
+    lender.contacts.business = lender.contacts.business || { emails: [], phones: [], whatsapp: [] };
+    lender.contacts.business.phones = lender.contacts.business.phones || [];
+    for (const p of sig) addPhone(lender.contacts.business.phones, p);
+    trace(lender, { stage: STAGE, field: 'business_phone', layer: SIG_LAYER, tool: TOOLS.fetch, result: 'found', detail: list(sig.map((p) => p.value)), url: sig[0].url });
+    trace(lender, { stage: STAGE, field: 'business_phone', layer: 'Final answer', tool: TOOLS.rules, result: 'found', detail: list(lender.contacts.business.phones.map((p) => `${p.value} (${p.source})`)), url: lender.contacts.business.phones[0].url });
+  }
+}
+
+const SIG_LAYER = 'Signals stage site check (home, contact, apply, rendered home)';
+/**
+ * Phones the signals stage read on the lender's own site (lender.signals.site.phones). Records written by the
+ * current site check carry a type and are fax / agency filtered; older ones are trusted only for tel: links.
+ * Exported for tests.
+ */
+export function signalsSitePhones(lender) {
+  const out = [];
+  for (const p of lender?.signals?.site?.phones || []) {
+    if (!p?.e164 || (!p.type && p.source !== 'tel-link')) continue;
+    const x = toPhone(p.e164, 'US', p.type === 'mobile' ? 'cell' : '');
+    if (x && !out.some((o) => o.e164 === x.e164)) out.push({ ...x, source: 'website', url: p.url || lender.website || null, how: `signals ${p.source || 'site'}` });
+  }
+  return out;
 }
 
 /** Decide the owner email object from candidates + verification. Exported for tests. */
@@ -57,7 +86,7 @@ export function decideOwnerEmail({ published, format, candidates }, statuses, me
 
 /**
  * Fill lender.contacts, lender.linkedin, lender.socials.
- * opts: { fetch, render, offline, site, mv, smtp, search, verifyBusiness,
+ * opts: { fetch, render (false = no browser), renderPage (tests), offline, site, mv, smtp, search, verifyBusiness,
  *         skipAuthor, skipSec, skipAapl, skipSitemap, skipWebSearch, skipBiggerPockets }
  */
 export async function findContacts(lender, opts = {}) {
@@ -86,7 +115,7 @@ export async function findContacts(lender, opts = {}) {
   const siteUrl = site.home?.url || lender.website || null;
   if (!pages.length) {
     note(`website: ${site.error || 'not loaded'}`);
-    for (const f of ['business_email', 'business_phone', 'owner_email', 'owner_phone', 'company_linkedin', 'socials']) t(f, siteLayer, TOOLS.fetch, /refus|block/i.test(site.error || '') ? 'blocked' : 'failed', site.error || 'website not loaded', siteUrl);
+    for (const f of ['business_email', 'business_phone', 'owner_email', 'owner_phone', 'company_linkedin', 'socials']) t(f, siteLayer, TOOLS.fetch, site.robots ? 'skipped' : /refus|block/i.test(site.error || '') ? 'blocked' : 'failed', site.error || 'website not loaded', siteUrl);
   }
   const dm = lender.decisionMaker;
   const people = lender.people || [];
@@ -106,6 +135,69 @@ export async function findContacts(lender, opts = {}) {
   }
   const smLayer = 'Lender sitemap pages (owner bio, staff, contact)';
   const smResult = (found) => (found ? 'found' : ['blocked', 'failed', 'skipped'].includes(extra.status) ? extra.status : 'none');
+
+  // ---- business phones (right after the site is read: a slow layer below must never cost the site's number) ----
+  const sitePhones = collectSitePhones(pages);
+  const phoneList = (arr) => list(arr.map((p) => `${p.value}${p.type === 'mobile' ? ' (cell, labelled on the page)' : ''}${p.how && p.how !== 'text' ? ` [${p.how}]` : ''}`));
+  if (pages.length) {
+    const read = `${pages.length} page(s) read: ${list(pages.map((p) => `${p.kind || 'page'}${p.rendered ? ' (rendered)' : ''}${p.probed ? ' (/contact path)' : ''}`), 6)}`;
+    t('business_phone', siteLayer, TOOLS.fetch, sitePhones.length ? 'found' : 'none', sitePhones.length ? `${phoneList(sitePhones)} (${read})` : `no phone number (tel link, schema.org or text) on the ${read}${site.contact?.length ? '' : '; no contact page found'}`, sitePhones[0]?.url || siteUrl);
+    // Contact / about / office pages listed only in the sitemap.
+    const smContact = (extra.pages || []).filter((p) => CONTACT_PAGE.test(pathOf(p.url)));
+    const smPhones = sitePhones.length ? [] : collectSitePhones(smContact);
+    t('business_phone', smLayer, TOOLS.fetch, sitePhones.length ? 'skipped' : smResult(smPhones.length), sitePhones.length ? 'site pages already show a phone'
+      : smPhones.length ? phoneList(smPhones) : smContact.length ? `no phone on ${smContact.length} contact/about page(s) from the sitemap` : extra.detail || 'no contact/about page in the sitemap', smPhones[0]?.url || null);
+    sitePhones.push(...smPhones);
+    // JS-built pages: the plain HTML showed no number; render the contact page and the homepage once.
+    const rLayer = 'Rendered pages (JavaScript, contact + home)';
+    const canRender = opts.render !== false && (Boolean(opts.renderPage) || !offline);
+    const targets = [...new Set([...(site.contact || []), site.home].filter((p) => p && !p.rendered).map((p) => p.url))].slice(0, 2);
+    if (sitePhones.length) t('business_phone', rLayer, TOOLS.browser, 'skipped', 'phone already found in the plain HTML');
+    else if (!targets.length) t('business_phone', rLayer, TOOLS.browser, 'skipped', 'pages were already rendered by the browser');
+    else if (!canRender) t('business_phone', rLayer, TOOLS.browser, 'skipped', 'browser rendering off for this run');
+    else {
+      const rendered = [];
+      for (const u of targets) { const r = await renderSitePage(u, { fetch: opts.fetch, offline: opts.offline, renderPage: opts.renderPage }).catch(() => null); if (r) rendered.push(r); }
+      const rp = collectSitePhones(rendered).filter((p) => !sitePhones.some((x) => x.e164 === p.e164));
+      t('business_phone', rLayer, TOOLS.browser, rp.length ? 'found' : rendered.length ? 'none' : 'failed',
+        rp.length ? phoneList(rp) : rendered.length ? `no phone on the rendered ${list(rendered.map((p) => p.url), 2)}` : 'render failed or robots.txt disallows it', rp[0]?.url || targets[0]);
+      sitePhones.push(...rp);
+    }
+  }
+  // Numbers the signals stage already read on the site (its apply page, its rendered homepage).
+  const sigPhones = signalsSitePhones(lender).filter((p) => !sitePhones.some((x) => x.e164 === p.e164));
+  t('business_phone', SIG_LAYER, TOOLS.fetch, sigPhones.length ? 'found' : lender.signals?.site?.reachable ? 'none' : 'skipped',
+    sigPhones.length ? phoneList(sigPhones) : lender.signals?.site?.reachable ? 'nothing the pages above did not show' : 'signals stage did not read the site', sigPhones[0]?.url || null);
+  sitePhones.push(...sigPhones);
+  for (const p of sitePhones) addPhone(biz.phones, p);
+  const gbp = lender.signals?.gbp;
+  const gbpPhone = gbp?.phone ? toPhone(gbp.phone) : null;
+  if (gbpPhone) {
+    const added = addPhone(biz.phones, { ...gbpPhone, source: 'google_profile', url: gbp.url || null });
+    const onSite = sitePhones.some((p) => p.e164 === gbpPhone.e164);
+    t('business_phone', 'Google Maps business profile', TOOLS.browser, 'found', `${gbpPhone.value}${onSite ? ' (same number as the site)' : added ? '' : ' (already listed)'}`, gbp.url || null);
+  } else t('business_phone', 'Google Maps business profile', TOOLS.browser, gbp ? 'none' : 'skipped', gbp ? 'profile shows no phone' : 'no Google profile matched (signals stage)');
+  if (opts.skipSec) t('business_phone', 'SEC Form D filing', TOOLS.sec, 'skipped', 'disabled for this run');
+  else {
+    const sec = await findSecPeople(lender, { fetch: opts.fetch, offline: opts.offline }).catch(() => null);
+    const sp = (sec?.phones || []).map((p) => ({ ...toPhone(p.value), source: 'sec_form_d', url: p.url })).filter((p) => p.e164);
+    for (const p of sp) addPhone(biz.phones, p);
+    t('business_phone', 'SEC Form D filing', TOOLS.sec, sp.length ? 'found' : sec ? 'none' : 'failed', sp.length ? list(sp.map((p) => p.value)) : sec ? 'no Form D phone for this company' : 'EDGAR lookup failed', sp[0]?.url || null);
+  }
+  if (lender.nmls?.phone) addPhone(biz.phones, { ...toPhone(lender.nmls.phone), source: 'nmls', url: lender.nmls.url || null });
+  t('business_phone', 'NMLS record', TOOLS.rules, lender.nmls?.phone ? 'found' : lender.nmls ? 'none' : 'skipped', lender.nmls?.phone ? String(lender.nmls.phone) : lender.nmls ? 'NMLS record has no phone' : 'no NMLS record for this lender', lender.nmls?.url || null);
+  const aapl = opts.skipAapl ? null : await findAaplListing(lender, { fetch: opts.fetch, offline: opts.offline }).catch(() => null);
+  const aaplPhone = aapl?.phone ? toPhone(aapl.phone) : null;
+  const mainLines = new Set([...biz.phones.map((p) => p.e164), gbpPhone?.e164].filter(Boolean));
+  if (aaplPhone) addPhone(biz.phones, { ...aaplPhone, source: 'aapl', url: aapl.url });
+  t('business_phone', 'AAPL member directory', TOOLS.fetch, aaplPhone ? 'found' : opts.skipAapl ? 'skipped' : 'none', aaplPhone ? aaplPhone.value : opts.skipAapl ? 'disabled for this run' : aapl ? 'listing has no phone' : 'no AAPL listing for this lender', aapl?.url || null);
+  for (const page of pages) for (const w of extractWhatsApp(cheerio.load(page.html))) if (!biz.whatsapp.includes(w)) biz.whatsapp.push(w);
+  if (biz.phones.length) {
+    // Confirmed = the same number published by two independent sources (site + Google profile, filing, ...).
+    const seenBy = (e164) => new Set(biz.phones.filter((p) => p.e164 === e164).map((p) => p.source)).size + (gbpPhone?.e164 === e164 && biz.phones.some((p) => p.e164 === e164 && p.source !== 'google_profile') ? 1 : 0);
+    t('business_phone', 'Final answer', TOOLS.rules, biz.phones.some((p) => seenBy(p.e164) >= 2) ? 'confirmed' : 'found', list(biz.phones.map((p) => `${p.value} (${p.source})`)), biz.phones[0].url);
+  } else t('business_phone', 'Final answer', TOOLS.rules, 'none', 'no published business phone found');
+
 
   // ---- emails published anywhere we read ----
   const ownPages = [...pages, ...(author ? [author] : []), ...extra.pages];
@@ -249,38 +341,6 @@ export async function findContacts(lender, opts = {}) {
   } else t('business_email', 'SMTP mailbox check', TOOLS.smtp, 'skipped', onDomain.length ? 'outbound port 25 closed on this host (or SMTP_VERIFY=false)' : 'no address on the lender domain to check');
   if (biz.emails.length) { const v = biz.emails.find((e) => e.status === 'verified'); t('business_email', 'Final answer', TOOLS.rules, v ? 'confirmed' : 'found', list(biz.emails.map((e) => e.value)), (v || biz.emails[0]).url); }
   else t('business_email', 'Final answer', TOOLS.rules, 'none', 'no published business address found');
-
-  // ---- business phones ----
-  const sitePhones = collectSitePhones(pages);
-  for (const p of sitePhones) addPhone(biz.phones, p);
-  if (pages.length) t('business_phone', siteLayer, TOOLS.fetch, sitePhones.length ? 'found' : 'none', sitePhones.length ? list(sitePhones.map((p) => p.value)) : 'no phone number on the pages read', sitePhones[0]?.url || siteUrl);
-  const gbp = lender.signals?.gbp;
-  const gbpPhone = gbp?.phone ? toPhone(gbp.phone) : null;
-  if (gbpPhone) {
-    const added = addPhone(biz.phones, { ...gbpPhone, source: 'google_profile', url: gbp.url || null });
-    const onSite = sitePhones.some((p) => p.e164 === gbpPhone.e164);
-    t('business_phone', 'Google Maps business profile', TOOLS.browser, 'found', `${gbpPhone.value}${onSite ? ' (same number as the site)' : added ? '' : ' (already listed)'}`, gbp.url || null);
-  } else t('business_phone', 'Google Maps business profile', TOOLS.browser, gbp ? 'none' : 'skipped', gbp ? 'profile shows no phone' : 'no Google profile matched (signals stage)');
-  if (opts.skipSec) t('business_phone', 'SEC Form D filing', TOOLS.sec, 'skipped', 'disabled for this run');
-  else {
-    const sec = await findSecPeople(lender, { fetch: opts.fetch, offline: opts.offline }).catch(() => null);
-    const sp = (sec?.phones || []).map((p) => ({ ...toPhone(p.value), source: 'sec_form_d', url: p.url })).filter((p) => p.e164);
-    for (const p of sp) addPhone(biz.phones, p);
-    t('business_phone', 'SEC Form D filing', TOOLS.sec, sp.length ? 'found' : sec ? 'none' : 'failed', sp.length ? list(sp.map((p) => p.value)) : sec ? 'no Form D phone for this company' : 'EDGAR lookup failed', sp[0]?.url || null);
-  }
-  if (lender.nmls?.phone) addPhone(biz.phones, { ...toPhone(lender.nmls.phone), source: 'nmls', url: lender.nmls.url || null });
-  t('business_phone', 'NMLS record', TOOLS.rules, lender.nmls?.phone ? 'found' : lender.nmls ? 'none' : 'skipped', lender.nmls?.phone ? String(lender.nmls.phone) : lender.nmls ? 'NMLS record has no phone' : 'no NMLS record for this lender', lender.nmls?.url || null);
-  const aapl = opts.skipAapl ? null : await findAaplListing(lender, { fetch: opts.fetch, offline: opts.offline }).catch(() => null);
-  const aaplPhone = aapl?.phone ? toPhone(aapl.phone) : null;
-  const mainLines = new Set([...biz.phones.map((p) => p.e164), gbpPhone?.e164].filter(Boolean));
-  if (aaplPhone) addPhone(biz.phones, { ...aaplPhone, source: 'aapl', url: aapl.url });
-  t('business_phone', 'AAPL member directory', TOOLS.fetch, aaplPhone ? 'found' : opts.skipAapl ? 'skipped' : 'none', aaplPhone ? aaplPhone.value : opts.skipAapl ? 'disabled for this run' : aapl ? 'listing has no phone' : 'no AAPL listing for this lender', aapl?.url || null);
-  for (const page of pages) for (const w of extractWhatsApp(cheerio.load(page.html))) if (!biz.whatsapp.includes(w)) biz.whatsapp.push(w);
-  if (biz.phones.length) {
-    // Confirmed = the same number published by two independent sources (site + Google profile, filing, ...).
-    const seenBy = (e164) => new Set(biz.phones.filter((p) => p.e164 === e164).map((p) => p.source)).size + (gbpPhone?.e164 === e164 && biz.phones.some((p) => p.e164 === e164 && p.source !== 'google_profile') ? 1 : 0);
-    t('business_phone', 'Final answer', TOOLS.rules, biz.phones.some((p) => seenBy(p.e164) >= 2) ? 'confirmed' : 'found', list(biz.phones.map((p) => `${p.value} (${p.source})`)), biz.phones[0].url);
-  } else t('business_phone', 'Final answer', TOOLS.rules, 'none', 'no published business phone found');
 
   // ---- owner phone ----
   if (dm) {

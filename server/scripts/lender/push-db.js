@@ -22,10 +22,13 @@ try {
   const runDir = findRunDir(runArg);
   const state = loadState(runDir);
   if (!state) throw new Error(`no state.json in ${runDir}`);
+  const db = leadDb();
+  // Hand research imported onto these leads (data.imports) is merged back in, so a re-push never drops it.
+  if (db.configured) { const kept = await db.keepImports(workspaceUuid, state.lenders || []); if (kept) console.log(`kept imported research on ${kept} lenders`); }
   const { run, rows } = runToRows(state, { workspaceUuid, runName: path.basename(runDir) });
   console.log(`${run.name} -> workspace '${workspaceUuid || '(not assigned)'}': ${rows.length} lenders (A ${run.grade_a}, B ${run.grade_b}, C ${run.grade_c}, blocked ${run.blocked})`);
   if (DRY) { console.log('dry run: nothing sent'); process.exit(0); }
-  await leadDb().upsert({ run, rows });
+  await db.upsert({ run, rows });
   console.log(`synced ${rows.length} lenders to the Lead Finder DB`);
 } catch (e) {
   console.error(String(e.message || e));

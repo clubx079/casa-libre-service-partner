@@ -90,6 +90,7 @@ export async function fetchText(url, { ns = 'http', maxAgeDays = 7, gapMs = 1200
   try { host = new URL(url).hostname; } catch { /* keep */ }
   await politeWait(host, gapMs);
   let out;
+  const t0 = Date.now();
   try {
     const res = await fetch(url, {
       redirect: 'follow',
@@ -108,7 +109,8 @@ export async function fetchText(url, { ns = 'http', maxAgeDays = 7, gapMs = 1200
     }
     let buf = Buffer.concat(chunks);
     if (buf[0] === 0x1f && buf[1] === 0x8b) { try { buf = zlib.gunzipSync(buf); } catch { /* not gzip after all */ } }
-    out = { status: res.status, url: res.url || url, body: buf.toString('utf8'), contentType: res.headers.get('content-type') || '', error: null };
+    // ms = time to download the page (redirects included); kept in the cache with the page.
+    out = { status: res.status, url: res.url || url, body: buf.toString('utf8'), contentType: res.headers.get('content-type') || '', error: null, ms: Date.now() - t0 };
   } catch (e) {
     out = { status: 0, url, body: '', contentType: '', error: String(e.cause?.code || e.name || e.message).slice(0, 120) };
   }

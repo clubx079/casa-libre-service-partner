@@ -4,7 +4,7 @@ import * as cheerio from 'cheerio';
 import { companyNames } from '../../enrich/website.js';
 import { pageText } from '../../extract.js';
 import { rootDomainOf } from '../schema.js';
-import { fetchSitePages, analyzeSite, render } from './site.js';
+import { fetchSitePages, analyzeSite, render, checkLlmsTxt, SLOW_SECONDS } from './site.js';
 import { collectTags } from './tags.js';
 import { checkAdsTransparency, combineAds } from './googleAds.js';
 import { findGbp } from './gbp.js';
@@ -73,6 +73,14 @@ export async function collectSignals(lender, opts = {}) {
       T('marketing', 'Lender website pages', TOOLS.fetch, 'found', `${(fetched.pages || []).length} page(s) read; https ${site.https ? 'yes' : 'no'}, phone on site ${site.hasPhone ? 'yes' : 'no'}, form ${site.hasForm ? 'yes' : 'no'}, apply button ${site.hasApply ? 'yes' : 'no'}, mobile ${site.mobileViewport ? 'yes' : 'no'}${site.copyrightYear ? `, copyright ${site.copyrightYear}` : ''}${site.platform ? `, built on ${site.platform}` : ''}`, homeUrl);
       if (rendered) T('marketing', 'Rendered homepage (JavaScript)', TOOLS.browser, 'found', 'static page had no phone; checked the browser-rendered page', homeUrl);
     }
+  }
+  // /llms.txt (the file AI assistants read): only for a site that loaded.
+  if (site.reachable) {
+    const llms = await step('llms.txt', () => checkLlmsTxt(site.url || homePage?.url));
+    site.llmsTxt = llms ? llms.present : null;
+    site.llmsTxtUrl = llms?.url || null;
+    T('marketing', '/llms.txt file (for AI assistants)', TOOLS.fetch, !llms ? 'failed' : llms.present ? 'found' : llms.present === false ? 'none' : /robots/.test(llms.detail) ? 'skipped' : /refused/.test(llms.detail) ? 'blocked' : 'failed', llms?.detail || 'check errored', llms?.url || null);
+    T('marketing', 'Homepage download time', TOOLS.fetch, site.loadSeconds != null ? 'found' : 'none', site.loadSeconds != null ? `${site.loadSeconds}s to download the homepage HTML${site.loadSeconds >= SLOW_SECONDS ? ' (slow)' : ''}` : 'not measured (homepage came from the browser or an older cache entry)', site.url || null);
   }
   if (site.reachable === false) lender.notes.push(`signals: site unreachable (${site.evidence})`);
   if (site.reachable == null) lender.notes.push(`signals: site not checked (${site.evidence})`);
