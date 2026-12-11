@@ -32,6 +32,11 @@ export function newLender(partial = {}) {
       tags: { googleAds: null, ga4: null, gtm: null, metaPixel: null, linkedinInsight: null, other: [] },
       gbp: null,
       traffic: { tier: null, evidence: null },
+      // organic: free-search visibility (signals/organic.js); metaAds: Grok's Meta Ad Library check;
+      // marketing: one summary + verdict (signals/marketing.js). null = not checked yet.
+      organic: null,
+      metaAds: null,
+      marketing: null,
       site: { reachable: null, https: null, hasPhone: null, hasForm: null, hasApply: null, copyrightYear: null, platform: null, issues: [] },
     },
     score: { grade: null, points: null, reasons: [], whyFit: null },

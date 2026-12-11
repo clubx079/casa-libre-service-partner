@@ -10,7 +10,7 @@ const all = (re, s) => uniq([...String(s || '').matchAll(re)].map((m) => m[1]));
 // Named tools (other[]): [name, regex]. Order = display order.
 const OTHER_TOOLS = [
   ['ua', /\bUA-\d{4,10}-\d{1,4}\b/],
-  ['bing_ads', /bat\.bing\.com|\buetq\b/],
+  ['bing_ads', /bat\.bing\.(com|net)|\buetq\b/],
   ['tiktok_pixel', /analytics\.tiktok\.com|\bttq\.load\(/],
   ['x_pixel', /static\.ads-twitter\.com|\btwq\(/],
   ['reddit_pixel', /redditstatic\.com\/ads|\brdt\(\s*['"]init/],
@@ -21,6 +21,15 @@ const OTHER_TOOLS = [
   ['callrail', /cdn\.callrail\.com|\bcalltrk/],
   ['ctm_calltracking', /tctm\.co|calltrackingmetrics/],
   ['whatconverts', /whatconverts\.com/],
+  // More call tracking + ad pixels (detection only: MARKETING_TOOLS below is unchanged, so scoring is unchanged).
+  ['invoca', /invocacdn\.com|\bInvoca(Tag)?\b/],
+  ['marchex', /marchex\.io|mchxtag/],
+  ['dialogtech', /dialogtech\.com|ifbyphone/],
+  ['ringba', /ringba\.com/],
+  ['phonewagon', /phonewagon\.com/],
+  ['snap_pixel', /sc-static\.net\/scevent|\bsnaptr\(/],
+  ['quora_pixel', /a\.quora\.com\/qevents|\bqp\(\s*['"]init/],
+  ['nextdoor_pixel', /ads\.nextdoor\.com|\bndp\(\s*['"]init/],
   ['activecampaign', /trackcmp\.net|activehosted\.com/],
   ['mailchimp', /chimpstatic\.com|list-manage\.com/],
   ['klaviyo', /static\.klaviyo\.com/],
@@ -94,7 +103,7 @@ export async function fetchGtmContainers(ids, { max = 2 } = {}) {
   return out;
 }
 
-const TAG_HOSTS = /googletagmanager|google-analytics|googleadservices|doubleclick|googlesyndication|facebook\.(net|com)\/(tr|en_US|signals)|licdn|ads\.linkedin|hotjar|clarity\.ms|bing\.com|hs-(scripts|analytics|banner)|hsforms|callrail|segment\.(com|io)|tiktok|ads-twitter|redditstatic|pinimg|klaviyo|calendly|intercom|driftt|tawk|livechatinc|zdassets|leadconnectorhq|msgsndr|podium|birdeye|adroll|pardot|marketo|tctm|whatconverts|trackcmp|chimpstatic/i;
+const TAG_HOSTS = /googletagmanager|google-analytics|googleadservices|doubleclick|googlesyndication|facebook\.(net|com)\/(tr|en_US|signals)|licdn|ads\.linkedin|hotjar|clarity\.ms|bing\.com|hs-(scripts|analytics|banner)|hsforms|callrail|segment\.(com|io)|tiktok|ads-twitter|redditstatic|pinimg|klaviyo|calendly|intercom|driftt|tawk|livechatinc|zdassets|leadconnectorhq|msgsndr|podium|birdeye|adroll|pardot|marketo|tctm|whatconverts|trackcmp|chimpstatic|invocacdn|marchex|ringba|sc-static|quora|nextdoor/i;
 
 /**
  * Load the homepage in the browser and record every third-party tag request it makes (tags fired

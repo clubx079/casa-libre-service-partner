@@ -97,6 +97,18 @@ export async function checkAdsTransparency(domain) {
 }
 
 /**
+ * Pure: ad activity summary from Transparency Center facts: { adsCount, firstShown, lastShown, daysActive,
+ * live30d, live30dAtLeast, source, url }. daysActive = days from the first to the last time any ad was shown
+ * (both included), over the ads the page listed. null when the Transparency Center was not read.
+ */
+export function adActivity(g) {
+  if (!g || g.basis !== 'transparency_center') return null;
+  const days = g.firstShown && g.lastShown ? Math.round((new Date(g.lastShown) - new Date(g.firstShown)) / 86400000) + 1 : null;
+  return { adsCount: g.adCount ?? null, firstShown: g.firstShown || null, lastShown: g.lastShown || null, daysActive: days != null && days > 0 ? days : null,
+    live30d: g.liveAds30d ?? null, live30dAtLeast: Boolean(g.liveAds30dAtLeast), source: 'Google Ads Transparency Center (US)', url: g.url || null };
+}
+
+/**
  * Pure: combine Transparency Center result + site tags into signals.googleAds.
  * atc: { ok, count:{count,approx,label}, rpc:{lastShown,firstShown,advertisers} }; tags: signals.tags
  */
@@ -113,6 +125,7 @@ export function combineAds(domain, atc, tags, { now = new Date() } = {}) {
     const live = liveAdsLast30(atc, { now, total: n });
     const facts = { ...base, adCount: n, lastShown: last, firstShown: atc.rpc?.firstShown || null, advertisers: atc.rpc?.advertisers || [], basis: 'transparency_center',
       liveAds30d: live ? live.count : ageDays != null && ageDays > RECENT_DAYS ? 0 : null, liveAds30dAtLeast: Boolean(live?.atLeast) };
+    facts.adActivity = adActivity(facts);
     if (n > 0) {
       const recent = ageDays == null ? true : ageDays <= RECENT_DAYS;
       const who = facts.advertisers.length ? ` by ${facts.advertisers.slice(0, 3).join(', ')}` : '';

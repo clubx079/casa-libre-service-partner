@@ -12,6 +12,7 @@ import { sameName, splitFullName, isLeadershipTitle, countIndependent, normName 
 import { readJson, writeJson, writeFileAtomic, runsDir, loadState, saveState } from './export.js';
 import { applyResearch } from './research.js';
 import { trace, clearTrace, TOOLS } from './trace.js';
+import { marketingSummary } from './signals/marketing.js';
 
 export const MAX_ITEMS = 500;
 export const DEFAULT_BATCH = 25;
@@ -51,6 +52,10 @@ export const ITEM_FIELDS = {
   googleAdsRunning: 'true/false/null: search ads running now',
   googleAdsEvidence: 'e.g. "Ads Transparency: 12 ads, last shown 2026-12-01"',
   googleAdsSourceUrl: 'Ads Transparency URL',
+  metaAdsRunning: 'true/false/null: Facebook/Instagram ads active now in the Meta Ad Library (US); null if unsure',
+  metaAdsCount: 'number of active ads you saw for THIS company (null if unsure)',
+  metaAdsEvidence: 'e.g. "Meta Ad Library: 3 active ads by Acme Lending, started Nov 2026"',
+  metaAdsSourceUrl: 'the Meta Ad Library URL you opened',
   trafficMonthlyVisits: 'published ESTIMATE, last 3 months: [{"month":"YYYY-MM","visits":1234}]',
   trafficSource: 'who published it (e.g. Similarweb)',
   trafficSourceUrl: 'that page',
@@ -65,6 +70,7 @@ export const ITEM_TEMPLATE = {
   ownerXUrl: null, ownerInstagramUrl: null, ownerEmail: null, ownerEmailSourceUrl: null, ownerPhone: null, ownerPhoneSourceUrl: null,
   companyLinkedinUrl: null, companyLinkedinSourceUrl: null, xUrl: null, instagramUrl: null, facebookUrl: null,
   googleAdsRunning: null, googleAdsEvidence: null, googleAdsSourceUrl: null,
+  metaAdsRunning: null, metaAdsCount: null, metaAdsEvidence: null, metaAdsSourceUrl: null,
   trafficMonthlyVisits: [], trafficSource: null, trafficSourceUrl: null, news: [], notes: null,
 };
 
@@ -119,6 +125,7 @@ export function taskText(lenders) {
     '2. The owner\'s LinkedIn /in/ URL, X and Instagram; the company\'s LinkedIn /company/ URL, X, Instagram, Facebook. Only URLs you actually saw; do not sign in.',
     '3. Owner email and direct phone ONLY if printed on a public page; give that page. Never guess or build an address.',
     '4. Google Ads now: open https://adstransparency.google.com/?region=US&domain=<domain> and search the brand.',
+    '4b. Meta (Facebook/Instagram) ads now: open https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&q=<company name> and report only what you saw for THIS company (same name / page as the lender): metaAdsRunning, metaAdsCount, metaAdsEvidence, metaAdsSourceUrl. Null if the page did not load or you are unsure; never guess.',
     '5. Website traffic: a PUBLISHED estimate of monthly visits for the last 3 months (Similarweb, Semrush, ...) with its URL. Never invent numbers; null if none.',
     '6. Up to 3 news items from the last 12 months.',
     'Exactly one item per lender, same order, "ref" copied.',
@@ -231,6 +238,26 @@ export function trafficEstimate(item) {
   if (!months.length) return null;
   const avg = Math.round(months.reduce((s, m) => s + m.visits, 0) / months.length);
   return { monthlyVisits3mAvg: avg, months, source: str(item.trafficSource)?.slice(0, 80) || null, url, note: 'estimate' };
+}
+
+export const metaAdLibraryUrl = (q) => `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&q=${encodeURIComponent(String(q || '').trim())}`;
+const META_LIBRARY = /^https?:\/\/(www\.|m\.)?facebook\.com\/ads\/library\/?/i;
+
+/**
+ * Grok's look at the Meta Ad Library -> { running, count, evidence, url, source: 'grok' } | { ignored: reason } | null.
+ * Needs running true/false (or a count) AND a Meta Ad Library URL; a count above 0 with running=false is dropped.
+ */
+export function metaAdsFinding(item) {
+  const running = bool(item?.metaAdsRunning);
+  const raw = item?.metaAdsCount;
+  const n = raw == null || raw === '' ? null : Number(String(raw).replace(/[,\s+]/g, ''));
+  const count = Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+  if (running == null && count == null) return null;
+  const url = httpUrl(item?.metaAdsSourceUrl);
+  if (!url || !META_LIBRARY.test(url)) return { ignored: 'Meta ads answer given without a Meta Ad Library URL (ignored)' };
+  if (running === false && count > 0) return { ignored: `Meta ads answer inconsistent: not running but ${count} ads (ignored)` };
+  const r = running ?? (count > 0);
+  return { running: r, count: count ?? (r ? null : 0), evidence: str(item.metaAdsEvidence)?.slice(0, 300) || (r ? 'active ads seen in the Meta Ad Library' : 'no active ads in the Meta Ad Library'), url, source: 'grok' };
 }
 
 /** Find the lender an item is about: ref (id/domain) first, then company name. */
@@ -428,6 +455,16 @@ export function applyGrokItem(lender, item, { runId = null, now = new Date().toI
     } else if (cur.running !== ads) conflict(`Google Ads: our check says ${cur.running ? 'running' : 'not running'}, Grok says ${ads ? 'running' : 'not running'}`);
   }
 
+  // 6b. Meta (Facebook/Instagram) ads: only what Grok saw in the Meta Ad Library, with that URL.
+  const meta = metaAdsFinding(item);
+  if (meta?.ignored) note(meta.ignored);
+  else if (meta) {
+    sources.add(meta.url);
+    lender.signals = lender.signals || {};
+    lender.signals.metaAds = { ...meta, checkedAt: now };
+    applied.push('signals.metaAds');
+  }
+
   // 7. Website traffic: a published third-party ESTIMATE only (lender.signals.traffic.grokEstimate); builder B's
   // tier is never touched.
   const est = trafficEstimate(item);
@@ -450,6 +487,10 @@ export function applyGrokItem(lender, item, { runId = null, now = new Date().toI
   for (const k of Object.keys(ITEM_FIELDS)) if (item[k] != null && k !== 'news') findings[k] = typeof item[k] === 'string' ? item[k].slice(0, 500) : item[k];
   findings.news = news;
   lender.grok = { checkedAt: now, runId, findings, sources: [...sources], applied, conflicts };
+  // Marketing summary again: Grok may have added the Meta ads answer or the Google Ads status.
+  if (lender.signals && (lender.signals.marketing || applied.some((a) => /^signals\.(metaAds|googleAds)/.test(a)))) {
+    try { lender.signals.marketing = marketingSummary(lender.signals); } catch { /* the summary is optional */ }
+  }
   lender.stages = { ...(lender.stages || {}), grok: now };
   applyResearch(lender, now);
   traceGrokItem(lender, item, applied, conflicts);
@@ -459,7 +500,7 @@ export function applyGrokItem(lender, item, { runId = null, now = new Date().toI
 const GROK_FIELD_OF = [
   [/^decisionMaker/, 'owner'], [/^linkedin\.owner/, 'owner_linkedin'], [/^linkedin\.company/, 'company_linkedin'],
   [/^(socials|ownerSocials)\./, 'socials'], [/^contacts\.owner\.email/, 'owner_email'], [/^contacts\.owner\.phone/, 'owner_phone'],
-  [/^signals\.googleAds/, 'google_ads'], [/^signals\.traffic/, 'traffic'],
+  [/^signals\.googleAds/, 'google_ads'], [/^signals\.traffic/, 'traffic'], [/^signals\.metaAds/, 'marketing'],
 ];
 const GROK_CONFLICT_OF = [
   [/^(decision maker|Grok says .* is not the decision maker)/i, 'owner'], [/^owner LinkedIn/i, 'owner_linkedin'], [/^company LinkedIn/i, 'company_linkedin'],

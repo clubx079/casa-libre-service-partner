@@ -9,6 +9,7 @@ import GrokDiscovery from './GrokDiscovery.jsx'
 // Every lender lead of this workspace (Lead Finder DB): filters, full research per lead with its sources,
 // sales status + call notes, CSV export of the filtered list (engine columns first, then the sales columns).
 
+const TRAFFIC_TONE = { high: 'bad', medium: 'warn', low: 'ok', none: 'ok' } // low traffic = better prospect
 const GRADE_TONE = { A: 'ok', B: 'warn', C: 'neutral' }
 const STATUS_TONE = { neutral: 'neutral', info: 'info', success: 'ok', warning: 'warn', danger: 'bad' }
 const EMAIL_TONE = { verified: 'ok', catch_all: 'warn', risky: 'warn', guess: 'neutral', unknown: 'neutral', invalid: 'bad' }
@@ -96,6 +97,40 @@ function ResearchTrail({ lender }) {
         })}
       </div>
     </div>
+  )
+}
+
+const VERDICT_TONE = { 'not marketing': 'ok', light: 'ok', active: 'warn', heavy: 'bad' }
+const yesNo = (v) => (v === true ? 'yes' : v === false ? 'no' : 'unknown')
+
+// Free traffic + marketing data: Chrome usage bucket, estimated visits band, organic search visibility, ads, pixels,
+// reviews. Every number is shown with where it came from; estimates are labelled as estimates.
+function TrafficMarketing({ s }) {
+  const t = s.traffic || {}; const o = s.organic; const m = s.marketing; const meta = s.metaAds; const aa = s.googleAds?.adActivity; const g = s.gbp
+  if (!m && !t.cruxChecked && !t.visitBand && !o && !meta) return null
+  return (
+    <Section title="Traffic and marketing">
+      <KV rows={[
+        ['Marketing', m?.verdict ? <span key="mv"><Badge tone={VERDICT_TONE[m.verdict] || 'neutral'}>{m.verdict}</Badge><div className="text-[12px] text-muted">{m.evidence}</div></span> : (m ? 'not enough checked to say' : null)],
+        ['Visits per month', t.visitBand ? <span key="vb"><b>{t.visitBand}</b> <span className="text-muted">(estimate, {t.visitBandConfidence} confidence)</span><div className="text-[12px] text-muted">{t.visitBandBasis}</div></span> : null],
+        ['Chrome usage (CrUX)', t.cruxChecked ? <span key="cx">{t.cruxBucket ? `${t.cruxLabel} sites by real Chrome usage` : 'not in CrUX: fewer real Chrome visitors than its public minimum'}{t.cruxMonth ? ` (${t.cruxMonth})` : ''} <A href={t.cruxSourceUrl}>[source]</A></span> : (t.cruxError && t.tier ? `not checked (${t.cruxError})` : null)],
+        ['Organic search', o?.checked ? (
+          <div key="og">
+            <div>{o.evidence}</div>
+            <ul className="ml-4 list-disc text-[12px]">
+              {o.queries.map((q, i) => <li key={i}>"{q.q}": {!q.checked ? 'not checked' : q.rank ? <b>#{q.rank}</b> : `not in the top ${q.results}`}{q.url ? ' ' : ''}{q.url && <A href={q.url}>[page]</A>}</li>)}
+            </ul>
+            <div className="text-[11px] text-muted">{o.engine}: {o.note}</div>
+          </div>
+        ) : (o?.skipped ? `not checked (${o.skipped})` : null)],
+        ['Brand search', o?.checked && o.brandFirst != null ? (o.brandFirst ? 'own site comes first for its name' : o.brandRank ? `own site is #${o.brandRank} for its name` : 'own site not in the results for its name') : null],
+        ['Google ad activity', aa ? <span key="aa">{aa.adsCount ?? 0} ad(s){aa.firstShown ? `, first shown ${aa.firstShown}` : ''}{aa.lastShown ? `, last shown ${aa.lastShown}` : ''}{aa.daysActive ? `, ${aa.daysActive} days from first to last` : ''} <A href={aa.url}>[Transparency Center]</A></span> : null],
+        ['Meta ads (Facebook / Instagram)', meta ? <span key="ma">{meta.running ? <b>running</b> : 'none active'}{meta.count != null ? ` (${meta.count})` : ''} <span className="text-muted">- {meta.evidence} (Grok bot)</span> <A href={meta.url}>[Ad Library]</A></span> : (m ? 'not checked yet' : null)],
+        ['Ad pixels / call tracking', m ? (m.adPixels.length ? m.adPixels.join(', ') : 'none found on the site') : null],
+        ['Google reviews', m?.reviews != null ? <span key="rv">{g ? `${m.reviews} reviews` : 'no Google Business Profile found'} {g?.url && <A href={g.url}>[Maps]</A>}</span> : null],
+        ['Paid search / social', m ? `search ${yesNo(m.paidSearch)}, social ${yesNo(m.paidSocial)}` : null],
+      ]} />
+    </Section>
   )
 }
 
@@ -212,6 +247,8 @@ function LeadDetail({ api, id, onSaved }) {
           ['Still missing', (rs.missing || []).join('; ')],
         ]} />
       </Section>
+
+      <TrafficMarketing s={s} />
 
       <Section title="Marketing signals">
         <KV rows={[
@@ -430,7 +467,7 @@ export default function LenderLeads({ api }) {
                     <thead className="border-b border-line bg-bone">
                       <tr className="text-[10px] font-semibold uppercase tracking-wider text-muted">
                         {th('rank', 'Grade')}{th('points', 'Pts', true)}{th('company', 'Company')}{th('owner', 'Owner')}{th(null, 'Phone')}{th(null, 'Email')}
-                        {th(null, 'Ads')}{th('reviews', 'Reviews', true)}{th('loans', 'Loans', true)}{th('last_loan', 'Last loan')}{th('state', 'HQ')}{th('research', 'Research', true)}{th('status', 'Sales')}
+                        {th(null, 'Ads')}{th(null, 'Traffic')}{th('reviews', 'Reviews', true)}{th('loans', 'Loans', true)}{th('last_loan', 'Last loan')}{th('state', 'HQ')}{th('research', 'Research', true)}{th('status', 'Sales')}
                       </tr>
                     </thead>
                     <tbody>
@@ -445,6 +482,7 @@ export default function LenderLeads({ api }) {
                             <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{l.phone || <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5 text-[12px]">{l.email ? <>{l.email}<div><Badge tone={l.email === l.owner_email ? (EMAIL_TONE[l.owner_email_status] || 'neutral') : 'neutral'}>{l.email === l.owner_email ? `owner ${nice(l.owner_email_status)}` : 'business'}</Badge></div></> : <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5">{l.google_ads || '-'}</td>
+                            <td className="px-3 py-2.5 text-[12px]">{l.traffic_tier ? <Badge tone={TRAFFIC_TONE[l.traffic_tier] || 'neutral'}>{l.traffic_tier}</Badge> : <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5 text-right font-mono text-xs">{l.reviews ?? '-'}{l.rating ? <span className="text-muted"> ({l.rating})</span> : null}</td>
                             <td className="px-3 py-2.5 text-right font-mono text-xs">{l.loans || ''}</td>
                             <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{l.last_loan || ''}{l.loans_90d ? <div className="text-[11px] text-muted">{l.loans_90d} in 90d</div> : null}</td>

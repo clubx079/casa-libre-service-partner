@@ -34,7 +34,7 @@ const NOTE_FIELDS = [
   [/decision maker|owner|founder|ceo|people|register|sunbiz|form d/i, 'owner'],
   [/ads transparency|google ads|ads tag/i, 'google_ads'],
   [/gbp|google maps|maps /i, 'google_profile'],
-  [/traffic|tranco|common crawl/i, 'traffic'],
+  [/traffic|tranco|common crawl|crux|organic/i, 'traffic'],
   [/site unreachable|site not checked|website|parked/i, 'marketing'],
   [/loans?|activity|recorded/i, 'activity'],
   [/type|broker|bank|credit union|not a lender/i, 'type'],
@@ -113,6 +113,9 @@ function rebuilt(l, field) {
       const g = l.signals?.googleAds;
       if (g) add('Google Ads check', TOOLS.browser, g.running == null ? 'none' : g.basis === 'transparency_center' ? 'confirmed' : 'found', g.evidence, g.url);
       // liveAds30d: ads the Transparency Center shows as last seen within 30 days (10+ = already markets heavily, grade C).
+      // adActivity: ad count + first/last shown dates from the Transparency Center (daysActive = first to last, inclusive).
+      const aa = g?.adActivity;
+      if (aa?.adsCount > 0) add('Ad activity (Transparency Center dates)', TOOLS.rules, 'found', `${aa.adsCount} ad(s)${aa.firstShown ? `, first shown ${aa.firstShown}` : ''}${aa.lastShown ? `, last shown ${aa.lastShown}` : ''}${aa.daysActive ? `, ${aa.daysActive} days from first to last` : ''}`, aa.url);
       if (g?.liveAds30d != null) add('Live ads in the last 30 days', TOOLS.browser, g.liveAds30d > 0 ? 'found' : 'none', `${g.liveAds30dAtLeast ? 'at least ' : ''}${g.liveAds30d} ad(s) last shown within 30 days${g.liveAds30d >= 10 ? ' (10+: already markets heavily, graded C)' : g.liveAds30d > 0 ? ' (any live ads: at most grade B)' : ''}`, g.url);
       break;
     }
@@ -124,7 +127,15 @@ function rebuilt(l, field) {
     }
     case 'traffic': {
       const t = l.signals?.traffic;
-      if (t) add('Traffic estimate (Tranco, Common Crawl, Wayback, RDAP)', TOOLS.fetch, t.tier ? 'found' : 'none', t.evidence);
+      // CrUX: Chrome UX Report popularity bucket (real Chrome usage) from the public CrUX lists; null = not in CrUX.
+      if (t?.cruxChecked) add('Chrome UX Report popularity (public CrUX lists)', TOOLS.fetch, t.cruxBucket ? 'found' : 'none', t.cruxBucket ? `${t.cruxLabel} sites by real Chrome usage (${t.cruxMonth})` : `not in CrUX ${t.cruxMonth || ''}: fewer real Chrome visitors than its public minimum`, t.cruxSourceUrl);
+      if (t) add('Traffic estimate (CrUX, Tranco, Common Crawl, Wayback, RDAP)', TOOLS.fetch, t.tier ? 'found' : 'none', t.evidence);
+      // visitBand: an ESTIMATED monthly-visits range (never a point number), calibrated on our own sites' real sessions.
+      if (t?.visitBand) add('Estimated monthly visits band', TOOLS.rules, 'found', `ESTIMATE ${t.visitBand} visits/month (${t.visitBandConfidence} confidence): ${t.visitBandBasis}`);
+      // organic: where the site shows up for its market searches on a free search engine (not Google).
+      const o = l.signals?.organic;
+      if (o?.checked) add('Organic search visibility (free search engine, not Google)', TOOLS.search, o.rankingQueries > 0 ? 'found' : 'none', `${o.evidence} [${o.engine || 'free search'}]`);
+      else if (o?.skipped) add('Organic search visibility (free search engine, not Google)', TOOLS.search, 'skipped', o.skipped);
       break;
     }
     case 'marketing': {
@@ -134,6 +145,12 @@ function rebuilt(l, field) {
       if (s?.llmsTxt != null) add('/llms.txt file (for AI assistants)', TOOLS.fetch, s.llmsTxt ? 'found' : 'none', s.llmsTxt ? 'the site publishes /llms.txt' : 'no /llms.txt on the site', s.llmsTxtUrl);
       if (s?.loadSeconds != null) add('Homepage download time', TOOLS.fetch, 'found', `${s.loadSeconds}s to download the homepage HTML`, s.url);
       // traffic.sitemapUrls / sitemapLastmod: pages listed in the sitemap and the newest <lastmod> date.
+      // metaAds: the Grok bot's look at the Meta Ad Library (Facebook / Instagram ads active now), with that URL.
+      const ma = l.signals?.metaAds;
+      if (ma) add('Meta Ad Library (Grok bot)', TOOLS.grok, ma.running ? 'found' : 'none', `${ma.running ? 'Meta ads running' : 'no active Meta ads'}${ma.count != null ? ` (${ma.count})` : ''}: ${ma.evidence || ''}`, ma.url);
+      // marketing: one verdict (not marketing / light / active / heavy) from ads, pixels, organic and reviews.
+      const mk = l.signals?.marketing;
+      if (mk) add('Marketing summary (ads, pixels, organic, reviews)', TOOLS.rules, mk.verdict ? 'found' : 'none', `${mk.verdict || 'unknown'}: ${mk.evidence}`);
       if (l.signals?.traffic?.sitemapUrls != null) add('Sitemap', TOOLS.fetch, l.signals.traffic.sitemapUrls ? 'found' : 'none', l.signals.traffic.sitemapUrls ? `${l.signals.traffic.sitemapUrls} pages${l.signals.traffic.sitemapLastmod ? `, newest update ${l.signals.traffic.sitemapLastmod}` : ''}` : 'no sitemap');
       break;
     }
@@ -177,8 +194,8 @@ function finalValue(l, field) {
     case 'socials': return Object.entries(l.socials || {}).filter(([, v]) => v).map(([k]) => k).join(', ') || null;
     case 'google_ads': { const g = l.signals?.googleAds; return g ? (g.running === true ? 'running' : g.running === false ? 'not running' : 'unknown') : null; }
     case 'google_profile': { const g = l.signals?.gbp; return g ? `${g.rating ?? '-'} stars, ${g.reviews ?? 0} reviews` : null; }
-    case 'traffic': return l.signals?.traffic?.tier || null;
-    case 'marketing': { const s = l.signals?.site; return s ? (s.reachable ? 'site read' : 'site not reachable') : null; }
+    case 'traffic': { const t = l.signals?.traffic; return t?.tier ? `${t.tier}${t.visitBand ? ` (est. ${t.visitBand} visits/month)` : ''}` : null; }
+    case 'marketing': { const s = l.signals?.site; const v = l.signals?.marketing?.verdict; return s ? `${s.reachable ? 'site read' : 'site not reachable'}${v ? `, ${v}` : ''}` : null; }
     case 'grade': return l.score?.grade ? `${l.score.grade} (${l.score.points} points)` : null;
     case 'blocked': return l.blocked ? `blocked: ${label(typeof l.blocked === 'object' ? l.blocked.reason || '' : l.blocked)}` : 'kept';
     default: return null;

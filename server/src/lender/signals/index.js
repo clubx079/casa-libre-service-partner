@@ -1,5 +1,6 @@
-// Signals stage (builder B): fills lender.signals = { googleAds, tags, gbp, traffic, site }.
+// Signals stage (builder B): fills lender.signals = { googleAds, tags, gbp, traffic, site, organic, marketing }.
 // Every signal keeps its evidence text + source URL. Network failures become lender.notes entries.
+// (signals.metaAds comes from the Grok bot's look at the Meta Ad Library, see grok.js.)
 import * as cheerio from 'cheerio';
 import { companyNames } from '../../enrich/website.js';
 import { pageText } from '../../extract.js';
@@ -9,13 +10,19 @@ import { collectTags } from './tags.js';
 import { checkAdsTransparency, combineAds } from './googleAds.js';
 import { findGbp } from './gbp.js';
 import { collectTraffic } from './traffic.js';
+import { collectOrganic } from './organic.js';
+import { marketingSummary } from './marketing.js';
 import { trace, clearTrace, TOOLS } from '../trace.js';
 
 export { analyzeSite } from './site.js';
 export { detectTags } from './tags.js';
-export { combineAds, parseSearchCreatives, parseAdsCountText } from './googleAds.js';
+export { combineAds, parseSearchCreatives, parseAdsCountText, adActivity } from './googleAds.js';
 export { matchGbp, nameSimilarity } from './gbp.js';
 export { trafficTier, TIER_RULES } from './traffic.js';
+export { visitBand, BANDS as VISIT_BANDS } from './visitBands.js';
+export { cruxBucket, cruxKey } from './crux.js';
+export { organicQueries, rankOf, summarizeOrganic } from './organic.js';
+export { marketingSummary, adPixelsOf } from './marketing.js';
 
 function guessCompany(homeHtml) {
   try {
@@ -27,7 +34,8 @@ function guessCompany(homeHtml) {
 
 /**
  * collectSignals(lender, opts?) -> same lender with lender.signals filled.
- * opts: { skip?: Array<'ads'|'gbp'|'traffic'>, onLog?: (msg) => void }
+ * opts: { skip?: Array<'ads'|'gbp'|'traffic'|'organic'>, onLog?: (msg) => void,
+ *         search?: { name, search(q) } | null  (organic search helper; default = free SearXNG / ddgs, null = skip) }
  */
 export async function collectSignals(lender, opts = {}) {
   const skip = new Set(opts.skip || []);
@@ -102,6 +110,8 @@ export async function collectSignals(lender, opts = {}) {
     if (!atc) T('google_ads', 'Google Ads Transparency Center', TOOLS.browser, 'failed', 'lookup errored', ga?.url);
     else if (!atc.ok) T('google_ads', 'Google Ads Transparency Center', TOOLS.browser, /captcha|429|blocked|unusual/i.test(atc.error || '') ? 'blocked' : 'failed', atc.error, ga?.url);
     else T('google_ads', 'Google Ads Transparency Center', TOOLS.browser, ga?.adCount > 0 ? 'found' : 'none', ga?.adCount > 0 ? `${ga.adCount} ad(s)${ga.lastShown ? `, last shown ${ga.lastShown}` : ''}` : '0 ads for this domain', ga?.url);
+    const aa = ga?.adActivity;
+    if (aa && aa.adsCount > 0) T('google_ads', 'Ad activity (Transparency Center dates)', TOOLS.rules, 'found', `${aa.adsCount} ad(s)${aa.firstShown ? `, first shown ${aa.firstShown}` : ''}${aa.lastShown ? `, last shown ${aa.lastShown}` : ''}${aa.daysActive ? `, ${aa.daysActive} days from first to last` : ''}${aa.live30d != null ? `, ${aa.live30dAtLeast ? 'at least ' : ''}${aa.live30d} live in the last 30 days` : ''}`, aa.url);
     T('google_ads', 'Decision', TOOLS.rules, ga?.running == null ? 'none' : ga.basis === 'transparency_center' ? 'confirmed' : 'found', ga?.evidence, ga?.url);
   }
 
@@ -135,12 +145,35 @@ export async function collectSignals(lender, opts = {}) {
     if (t) lender.signals.traffic = t;
     if (!t) T('traffic', 'Traffic estimate', TOOLS.rules, 'failed', 'traffic lookups errored');
     else {
+      T('traffic', 'Chrome UX Report popularity (public CrUX lists)', TOOLS.fetch, !t.cruxChecked ? 'failed' : t.cruxBucket ? 'found' : 'none',
+        !t.cruxChecked ? `not checked: ${t.cruxError || 'lists not readable'}` : t.cruxBucket ? `${t.cruxLabel} sites by real Chrome usage (${t.cruxOrigin}, ${t.cruxMonth})` : `not in CrUX ${t.cruxMonth || ''}: fewer real Chrome visitors than its public minimum`, t.cruxSourceUrl);
       T('traffic', 'Tranco top-sites list', TOOLS.fetch, t.trancoRank ? 'found' : 'none', t.trancoRank ? `rank ${t.trancoRank}` : 'not in the top-1M list (small site)', 'https://tranco-list.eu/');
       T('traffic', 'Common Crawl web graph', TOOLS.fetch, t.ccRank ? 'found' : t.ccInGraph === false ? 'none' : 'none', t.ccRank ? `link-popularity rank ${t.ccRank}${t.ccPercentile != null ? ` (beats ${t.ccPercentile}% of domains)` : ''}` : 'no crawled page links to the domain');
       T('traffic', 'Wayback Machine captures', TOOLS.wayback, t.waybackDays12m != null ? 'found' : 'none', t.waybackDays12m != null ? `${t.waybackDays12m} capture day(s) in 12 months${t.onlineSince ? `, online since ${t.onlineSince}` : ''}` : 'no capture data', `https://web.archive.org/web/*/${domain}`);
       T('traffic', 'Domain registration (RDAP)', TOOLS.fetch, t.domainRegistered ? 'found' : 'none', t.domainRegistered ? `registered ${t.domainRegistered}` : 'registration date not public', `https://rdap.org/domain/${domain}`);
       T('traffic', 'Decision', TOOLS.rules, t.tier ? 'found' : 'none', t.evidence);
+      T('traffic', 'Estimated monthly visits band', TOOLS.rules, t.visitBand ? 'found' : 'none', t.visitBand ? `ESTIMATE ${t.visitBand} visits/month (${t.visitBandConfidence} confidence): ${t.visitBandBasis}` : `no estimate${t.visitBandBasis ? `: ${t.visitBandBasis}` : ''}`);
     }
+  }
+
+  // 6. organic search visibility (free search engine, cached per query)
+  if (!skip.has('organic') && site.reachable === false) T('traffic', 'Organic search visibility (free search engine, not Google)', TOOLS.search, 'skipped', 'site does not load');
+  else if (!skip.has('organic')) {
+    const o = await step('organic', () => collectOrganic(lender, { search: opts.search }));
+    if (o) lender.signals.organic = o;
+    const layer = 'Organic search visibility (free search engine, not Google)';
+    if (!o) T('traffic', layer, TOOLS.search, 'failed', 'organic search errored');
+    else if (o.skipped) T('traffic', layer, TOOLS.search, /returned nothing/.test(o.skipped) ? 'failed' : 'skipped', o.skipped);
+    else {
+      T('traffic', layer, TOOLS.search, o.rankingQueries > 0 ? 'found' : 'none', `${o.evidence}; ${o.queries.map((q) => `"${q.q}": ${!q.checked ? 'not checked' : q.rank ? `#${q.rank}` : `not in top ${q.results}`}`).join('; ')} [${o.engine}]`);
+    }
+  }
+
+  // 7. one marketing summary (pure, from the signals above + Grok's Meta ads answer when present)
+  const m = await step('marketing summary', () => marketingSummary(lender.signals));
+  if (m) {
+    lender.signals.marketing = m;
+    T('marketing', 'Marketing summary (ads, pixels, organic, reviews)', TOOLS.rules, m.verdict ? 'found' : 'none', `${m.verdict || 'unknown'}: ${m.evidence}`);
   }
 
   lender.stages = { ...(lender.stages || {}), signals: new Date().toISOString() };

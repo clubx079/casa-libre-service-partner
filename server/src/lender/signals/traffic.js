@@ -24,10 +24,20 @@
 //           not in the graph but some footprint (archived regularly, real sitemap or a live blog)
 //  none   = not in the CC graph (or only isolated pages link to it) and no footprint, or the site does not load
 // Without the CC index (not built) the old Tranco + footprint rules apply unchanged.
+//
+// Chrome UX Report (crux.js, real Chrome usage, the strongest real-usage signal we have) decides the tier when
+// it could be checked: CrUX top 1M or better = high, top 5M / 10M = medium, top 50M = low; Tranco can still lift
+// it (a Tranco-ranked site keeps its Tranco tier). NOT in CrUX = fewer real Chrome visitors than CrUX's public
+// minimum (our calibration: at most a few hundred visits a month), so the tier is at most low whatever the link
+// rank or footprint say (unless Tranco ranks it). CrUX not readable -> the rules above, unchanged.
+// visitBand (visitBands.js): an ESTIMATED monthly-visits range from the CrUX bucket + Tranco + CC rank, with its
+// basis and confidence. monthlyVisits stays null: never a point number.
 import fs from 'node:fs';
 import path from 'node:path';
 import { CACHE_ROOT, fetchText, fetchJson, cached, politeWait, net } from './cache.js';
 import { ccDomainRank, rankMeta, releasePage } from './commoncrawl.js';
+import { cruxBucket, SHARD_REPO } from './crux.js';
+import { visitBand } from './visitBands.js';
 
 const TRANCO_DIR = path.join(CACHE_ROOT, 'tranco');
 const MONTH = 30 * 86400000;
@@ -41,6 +51,8 @@ export const TIER_RULES = {
   mediumFootprint: 4,
   ccMediumRank: 10_000_000,         // CC link rank <= this -> medium (between the medians of Tranco 600k-900k and 900k-1M sites)
   ccLowRank: 130_000_000,           // CC link rank <= this (and linked) -> low; the linked part of the graph ends at 129.8M
+  cruxHigh: 1_000_000,              // CrUX bucket <= this (top 1M) -> high
+  cruxMedium: 10_000_000,           // CrUX bucket <= this (top 5M / 10M) -> medium; top 50M -> low
 };
 
 // ---------- Tranco ----------
@@ -192,11 +204,15 @@ const millions = (n) => `${(n / 1e6).toFixed(1)}M`;
 
 /**
  * Pure: tier + evidence from collected facts.
- * facts: { reachable, trancoRank, trancoId, cc, ccRelease, wayback, rdap, sitemap }
+ * facts: { reachable, trancoRank, trancoId, cc, ccRelease, wayback, rdap, sitemap, crux }
  *   cc: undefined = CC index not available, null = domain not in the CC web graph, else ccDomainRank() result.
+ *   crux: cruxBucket() result (inCrux true / false; null or missing = not checked).
  */
 export function trafficTier(facts, { now = new Date(), rules = TIER_RULES } = {}) {
   const ev = [];
+  const cr = facts.crux && facts.crux.inCrux != null ? facts.crux : null;
+  if (cr?.inCrux) ev.push(`Chrome UX Report ${cr.month || ''}: ${cr.label} sites by real Chrome usage${cr.subdomain ? ` (its subdomain ${cr.origin})` : ''}`.replace(/ +/g, ' '));
+  else if (cr) ev.push(`not in the Chrome UX Report ${cr.month || ''} (fewer real Chrome visitors than its public minimum)`.replace(/ +/g, ' '));
   const r = facts.trancoRank;
   if (r) ev.push(`Tranco rank ${fmt(r)} (list ${facts.trancoId || '?'})`);
   else if (facts.trancoId) ev.push(`not in Tranco top 1M (list ${facts.trancoId})`);
@@ -237,8 +253,23 @@ export function trafficTier(facts, { now = new Date(), rules = TIER_RULES } = {}
     tier = TIERS.indexOf(fpTier) > i ? TIERS[i + 1] : ccTier; // never above 'medium' (fpTier tops out there)
     basis = tier === ccTier ? 'cc rank' : `cc rank + footprint ${fp} pt`;
   } else { tier = fpTier; basis = `footprint ${fp} pt`; }
+  // Chrome UX Report (real usage) overrides the link / footprint estimate; Tranco can still lift it.
+  let cruxTier = null;
+  if (cr && facts.reachable !== false) {
+    const trTier = r && r <= rules.highRank ? 'high' : r && r <= rules.mediumRank ? 'medium' : null;
+    if (cr.inCrux) {
+      cruxTier = cr.bucket <= rules.cruxHigh ? 'high' : cr.bucket <= rules.cruxMedium ? 'medium' : 'low';
+      if (trTier && TIERS.indexOf(trTier) > TIERS.indexOf(cruxTier)) { tier = trTier; basis = `tranco (CrUX ${cr.label})`; }
+      else { tier = cruxTier; basis = `CrUX ${cr.label}`; }
+    } else if (!trTier) {
+      cruxTier = 'low';
+      const before = tier;
+      tier = !tier ? 'none' : TIERS.indexOf(tier) > TIERS.indexOf('low') ? 'low' : tier;
+      basis = tier === before ? `${basis}; not in CrUX` : `not in CrUX${before ? `, capped from ${before}` : ''}`;
+    }
+  }
   if (facts.reachable === false) ev.push('site does not load');
-  return { tier, footprintPoints: fp, blogFresh: fresh, ccTier, evidence: tier ? `${tier} (${basis}): ${ev.join('; ')}` : `unknown: ${ev.join('; ') || 'no data'}` };
+  return { tier, footprintPoints: fp, blogFresh: fresh, ccTier, cruxTier, evidence: tier ? `${tier} (${basis}): ${ev.join('; ')}` : `unknown: ${ev.join('; ') || 'no data'}` };
 }
 
 /** Collect traffic facts for a lender and compute the tier. */
@@ -250,11 +281,23 @@ export async function collectTraffic(lender, { siteUrl, reachable } = {}) {
   const ccMeta = cc === undefined ? null : rankMeta();
   const [wayback, rdap] = [await waybackFacts(domain).catch(() => null), await rdapFacts(domain).catch(() => null)];
   const sitemap = reachable === false ? null : await sitemapFacts(origin).catch(() => null);
-  const facts = { reachable, trancoRank: meta ? trancoRank(domain) : null, trancoId: meta?.id || null, cc, ccRelease: ccMeta?.release || null, wayback, rdap, sitemap };
+  const crux = await cruxBucket([domain, siteUrl].filter(Boolean)).catch((e) => ({ inCrux: null, error: String(e.message || e).slice(0, 120) }));
+  const facts = { reachable, trancoRank: meta ? trancoRank(domain) : null, trancoId: meta?.id || null, cc, ccRelease: ccMeta?.release || null, wayback, rdap, sitemap, crux };
   const t = trafficTier(facts);
+  const band = visitBand(facts);
   return {
     tier: t.tier,
     evidence: t.evidence,
+    // Chrome UX Report popularity bucket (real Chrome usage, by origin). null = not in CrUX (or not checked: cruxChecked false).
+    cruxBucket: crux?.inCrux ? crux.bucket : null,
+    cruxLabel: crux?.inCrux != null ? crux.label : null,
+    cruxChecked: crux?.inCrux != null,
+    cruxOrigin: crux?.inCrux ? crux.origin : null,
+    cruxMonth: crux?.month || null,
+    cruxSourceUrl: crux?.sourceUrl || null,
+    cruxError: crux?.inCrux == null ? crux?.error || 'not checked' : null,
+    // ESTIMATED monthly visits range (visitBands.js); never a point number.
+    ...band,
     trancoRank: facts.trancoRank,
     // Common Crawl web graph (link popularity over the last ~3 months of crawls; NOT visits).
     ccRank: cc ? cc.hcRank : null,              // harmonic-centrality rank, 1 = most central
@@ -274,6 +317,6 @@ export async function collectTraffic(lender, { siteUrl, reachable } = {}) {
     sitemapLastmod: sitemap?.latestLastmod || null, // newest <lastmod> of any page in the sitemap
     footprintPoints: t.footprintPoints,
     monthlyVisits: null, // no free source measures visits for small sites; never estimated (see header)
-    urls: [meta && `https://tranco-list.eu/list/${meta.id}/1000000`, ccMeta && releasePage(ccMeta.release), wayback?.url, rdap?.url, sitemap?.url].filter(Boolean),
+    urls: [crux?.sourceUrl || (crux?.inCrux != null ? SHARD_REPO : null), meta && `https://tranco-list.eu/list/${meta.id}/1000000`, ccMeta && releasePage(ccMeta.release), wayback?.url, rdap?.url, sitemap?.url].filter(Boolean),
   };
 }
