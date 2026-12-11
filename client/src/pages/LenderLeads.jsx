@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Contact, Download, Radar } from 'lucide-react'
 import { Badge, Button, Card, Empty, ErrorBanner, inputClass, Modal, Page, StatTile, Tab } from '../ui.jsx'
 import { dateTime, num } from '../format.js'
-import { GRADE_FILTERS, SALES_STATUSES, statusInfo, filterLeads, sortLeads, leadKpis, completeness } from '../../../server/src/lender/leadView.js'
+import { LIST_FILTERS, SALES_STATUSES, statusInfo, filterLeads, sortLeads, leadKpis, completeness } from '../../../server/src/lender/leadView.js'
 import { explainLead, stepCounts } from '../../../server/src/lender/explain.js'
 import GrokDiscovery from './GrokDiscovery.jsx'
 
@@ -11,7 +11,6 @@ import GrokDiscovery from './GrokDiscovery.jsx'
 
 const MARKETING_TONE = { 'not marketing': 'ok', light: 'ok', active: 'warn', heavy: 'bad' } // not marketing = better prospect
 const TRAFFIC_TONE = { high: 'bad', medium: 'warn', low: 'ok', none: 'ok' } // low traffic = better prospect
-const GRADE_TONE = { A: 'ok', B: 'warn', C: 'neutral' }
 const STATUS_TONE = { neutral: 'neutral', info: 'info', success: 'ok', warning: 'warn', danger: 'bad' }
 const EMAIL_TONE = { verified: 'ok', catch_all: 'warn', risky: 'warn', guess: 'neutral', unknown: 'neutral', invalid: 'bad' }
 const nice = (s) => String(s ?? '').replace(/_/g, ' ')
@@ -174,8 +173,7 @@ function LeadDetail({ api, id, onSaved }) {
           <A href={lead.website}>{lead.domain || lead.website}</A>{lead.city || lead.state ? ` - ${[lead.city, lead.state].filter(Boolean).join(', ')}` : ''}
         </div>
         <div className="text-right">
-          {lead.blocked ? <Badge tone="bad">Blocked: {nice(lead.blocked)}</Badge> : <Badge tone={GRADE_TONE[lead.grade]}>Grade {lead.grade}</Badge>}
-          <div className="mt-1 text-[12px] text-muted">{lead.points} points{lead.rank ? ` - rank ${lead.rank}` : ''}</div>
+          {lead.blocked ? <Badge tone="bad">Blocked: {nice(lead.blocked)}</Badge> : null}
         </div>
       </div>
 
@@ -285,12 +283,6 @@ function LeadDetail({ api, id, onSaved }) {
         ]} />
       </Section>
 
-      <Section title="Score reasons">
-        <ul className="ml-4 list-disc space-y-0.5 text-[12px]">
-          {(l.score?.reasons || []).map((r, i) => <li key={i} className={/^\+/.test(r) ? 'text-ok' : /^-|^C:/.test(r) ? 'text-bad' : 'text-body'}>{r}</li>)}
-        </ul>
-      </Section>
-
       <Section title="Found in">
         <ul className="ml-4 list-disc space-y-0.5 text-[12px]">
           {(l.discoveredFrom || []).map((d, i) => <li key={i}>{nice(d.source)}{d.detail ? ` - ${d.detail}` : ''} <A href={d.url}>[link]</A></li>)}
@@ -323,7 +315,6 @@ function RepBatches({ api, onMade }) {
   const [data, setData] = useState(null)
   const [err, setErr] = useState(null)
   const [tz, setTz] = useState('')
-  const [grades, setGrades] = useState('AB')
   const [making, setMaking] = useState(false)
 
   const load = useCallback(() => {
@@ -333,7 +324,7 @@ function RepBatches({ api, onMade }) {
 
   const make = async () => {
     setMaking(true); setErr(null)
-    try { await api.createLenderBatch({ timezone: tz || null, grades }); load(); onMade() } catch (e) { setErr(e.message) } finally { setMaking(false) }
+    try { await api.createLenderBatch({ timezone: tz || null, grades: 'ABC' }); load(); onMade() } catch (e) { setErr(e.message) } finally { setMaking(false) }
   }
 
   if (data && !data.configured) return null
@@ -348,9 +339,6 @@ function RepBatches({ api, onMade }) {
           <select className={selectClass} value={tz} onChange={(e) => setTz(e.target.value)} aria-label="Time zone">
             <option value="">Time zone: best leads first</option>
             {Object.entries(avail).map(([k, n]) => <option key={k} value={k}>{k} ({n} left)</option>)}
-          </select>
-          <select className={selectClass} value={grades} onChange={(e) => setGrades(e.target.value)} aria-label="Grades">
-            <option value="AB">Grades A + B</option><option value="A">Grade A</option><option value="ABC">Grades A, B, C</option>
           </select>
           <Button variant="primary" loading={making} disabled={!data} onClick={make}>Make batch</Button>
         </div>
@@ -379,7 +367,7 @@ function RepBatches({ api, onMade }) {
 export default function LenderLeads({ api }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
-  const [f, setF] = useState({ grade: 'AB', q: '', ads: 'any', owner: 'any', status: 'any', state: 'any', run: 'any' })
+  const [f, setF] = useState({ grade: 'LIVE', q: '', ads: 'any', owner: 'any', status: 'any', state: 'any', run: 'any' })
   const [sort, setSort] = useState({ key: 'complete', dir: 1 })
   const [open, setOpen] = useState(null)
   const [exporting, setExporting] = useState(false)
@@ -426,10 +414,10 @@ export default function LenderLeads({ api }) {
       {leads.length > 0 && (
         <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
           <StatTile label="Lenders" value={num(kpi.total)} sub={`${num(kpi.blocked)} blocked`} />
-          <StatTile label="Grade A" value={num(kpi.A)} />
-          <StatTile label="Grade B" value={num(kpi.B)} />
-          <StatTile label="A/B with owner" value={`${num(kpi.abWithOwner)} / ${num(kpi.ab)}`} sub={`${num(kpi.abOwnerConfirmed)} confirmed`} />
-          <StatTile label="A/B with phone" value={`${num(kpi.abWithPhone)} / ${num(kpi.ab)}`} />
+          <StatTile label="With owner" value={`${num(kpi.withOwner)} / ${num(kpi.total)}`} sub={`${num(kpi.ownerConfirmed)} confirmed`} />
+          <StatTile label="With phone" value={`${num(kpi.withPhone)} / ${num(kpi.total)}`} />
+          <StatTile label="Owner email" value={`${num(kpi.withOwnerEmail)} / ${num(kpi.total)}`} sub={`${num(kpi.ownerEmailsVerified)} verified`} />
+          <StatTile label="Running Google Ads" value={num(kpi.runningAds)} />
           <StatTile label="Worked" value={num(kpi.worked)} sub="sales status set" />
         </div>
       )}
@@ -438,7 +426,7 @@ export default function LenderLeads({ api }) {
 
       <Card padded>
         <div className="flex flex-wrap items-center gap-2">
-          {GRADE_FILTERS.map((g) => <Tab key={g.value} on={f.grade === g.value} onClick={() => setF({ ...f, grade: g.value })}>{g.label}</Tab>)}
+          {LIST_FILTERS.map((g) => <Tab key={g.value} on={f.grade === g.value} onClick={() => setF({ ...f, grade: g.value })}>{g.label}</Tab>)}
         </div>
         <div className="mt-3 grid gap-2 md:grid-cols-6">
           <input className={`${inputClass} md:col-span-2`} placeholder="Search company, owner, city, phone…" value={f.q} onChange={set('q')} />
@@ -472,7 +460,7 @@ export default function LenderLeads({ api }) {
                   <table className="w-full min-w-[1100px] text-left text-[13px]">
                     <thead className="border-b border-line bg-bone">
                       <tr className="text-[10px] font-semibold uppercase tracking-wider text-muted">
-                        {th('rank', 'Grade')}{th('complete', 'Data', true)}{th('points', 'Pts', true)}{th('company', 'Company')}{th('owner', 'Owner')}{th(null, 'Phone')}{th(null, 'Email')}
+                        {th('complete', 'Data', true)}{th('company', 'Company')}{th('owner', 'Owner')}{th(null, 'Phone')}{th(null, 'Email')}
                         {th(null, 'Ads')}{th(null, 'Traffic')}{th(null, 'Marketing')}{th('reviews', 'Reviews', true)}{th('loans', 'Loans', true)}{th('last_loan', 'Last loan')}{th('state', 'HQ')}{th('research', 'Research', true)}{th('status', 'Sales')}
                       </tr>
                     </thead>
@@ -481,15 +469,13 @@ export default function LenderLeads({ api }) {
                         const st = statusInfo(l.sales_status)
                         return (
                           <tr key={l.id} className="cursor-pointer border-b border-line align-top hover:bg-bone" onClick={() => setOpen(l.id)}>
-                            <td className="px-3 py-2.5">{l.blocked ? <Badge tone="bad">X</Badge> : <Badge tone={GRADE_TONE[l.grade]}>{l.grade}</Badge>}</td>
                             <td className="px-3 py-2.5 text-right font-mono text-xs" title={(() => { const c = completeness(l); return c.missing.length ? 'Missing: ' + c.missing.join(', ') : 'All data points found' })()}>{(() => { const c = completeness(l); return <>{c.have}/{c.of}{c.confirmed ? <div className="text-[11px] text-ok">{c.confirmed} confirmed</div> : null}</> })()}</td>
-                            <td className="px-3 py-2.5 text-right font-mono text-xs">{l.points}</td>
-                            <td className="px-3 py-2.5"><b className="text-ink">{l.company}</b><div className="text-[11px] text-muted">{l.domain}</div></td>
+                            <td className="px-3 py-2.5"><b className="text-ink">{l.company}</b>{l.blocked ? <> <Badge tone="bad">blocked</Badge></> : null}<div className="text-[11px] text-muted">{l.domain}</div></td>
                             <td className="px-3 py-2.5">{l.owner_name ? <>{l.owner_name} {l.owner_confirmed && <Badge tone="ok">confirmed</Badge>}<div className="text-[11px] text-muted">{l.owner_title}</div></> : <span className="text-muted">-</span>}</td>
                             <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{l.phone || <span className="text-muted">-</span>}{l.whatsapp ? <div className="text-[11px] text-muted">WhatsApp {l.whatsapp}</div> : null}</td>
                             <td className="px-3 py-2.5 text-[12px]">{l.email ? <>{l.email}<div><Badge tone={l.email === l.owner_email ? (EMAIL_TONE[l.owner_email_status] || 'neutral') : 'neutral'}>{l.email === l.owner_email ? `owner ${nice(l.owner_email_status)}` : 'business'}</Badge></div></> : <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5">{l.google_ads || '-'}</td>
-                            <td className="px-3 py-2.5 text-[12px]">{l.traffic_tier ? <Badge tone={TRAFFIC_TONE[l.traffic_tier] || 'neutral'}>{l.traffic_tier}</Badge> : <span className="text-muted">-</span>}{l.visit_band ? <div className="whitespace-nowrap text-[11px] text-muted">~{l.visit_band} visits/mo</div> : null}</td>
+                            <td className="px-3 py-2.5 text-[12px]">{l.traffic_tier ? <Badge tone={TRAFFIC_TONE[l.traffic_tier] || 'neutral'}>{l.traffic_tier}</Badge> : <span className="text-muted">-</span>}{l.visit_band ? <div className="mt-1 whitespace-nowrap font-mono text-[12px] text-ink">{l.visit_band}<span className="font-sans text-[11px] text-muted"> visits/mo</span></div> : null}</td>
                             <td className="px-3 py-2.5 text-[12px]">{l.marketing ? <Badge tone={MARKETING_TONE[l.marketing] || 'neutral'}>{l.marketing}</Badge> : <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5 text-right font-mono text-xs">{l.reviews ?? '-'}{l.rating ? <span className="text-muted"> ({l.rating})</span> : null}</td>
                             <td className="px-3 py-2.5 text-right font-mono text-xs">{l.loans || ''}</td>

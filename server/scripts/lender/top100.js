@@ -1,7 +1,7 @@
 // Keep only the N most complete leads in a workspace (backup first), then check those leads with DataForSEO
 // (Google traffic, Google Ads keywords, top keywords) and MillionVerifier (owner + business emails).
 //
-//   node scripts/lender/top100.js --workspace <uuid> [--keep 100] [--apply] [--skip-delete] [--skip-check]
+//   node scripts/lender/top100.js --workspace <uuid> [--keep 100] [--apply] [--skip-delete] [--skip-check] [--resave-extras]
 //        [--backup L:/path/backup.json] [--env-file ~/.secrets/leadfinder-db.env]
 //
 // Without --apply nothing is written or deleted and no paid API is called: it prints which leads would be kept.
@@ -56,6 +56,23 @@ if (sales.length) console.log(`note: ${sales.length} leads to delete have a sale
 if (!apply) {
   for (const r of keep.slice(0, 10)) console.log(`  keep ${r.grade} ${completeness(r).have}/9 ${r.company}`);
   console.log('dry run: nothing written, deleted or checked (add --apply)');
+  process.exit(0);
+}
+
+// --resave-extras: fill visit_band / marketing / whatsapp from each stored record (no paid calls, nothing deleted)
+if (has('--resave-extras')) {
+  let n = 0;
+  for (const row of all) {
+    const l = row.data && typeof row.data === 'object' ? row.data : null;
+    if (!l) continue;
+    const full = toLeadRow(l, { workspaceUuid: ws, jobId: row.job_id, runName: row.run_name, rank: row.rank });
+    await call(`lender_leads?${W}&id=eq.${encodeURIComponent(row.id)}`, {
+      method: 'PATCH', prefer: 'return=minimal',
+      body: { traffic_tier: full.traffic_tier ?? null, visit_band: full.visit_band ?? null, marketing: full.marketing ?? null, whatsapp: full.whatsapp ?? null },
+    });
+    n++;
+  }
+  console.log(`re-saved visit_band / marketing / whatsapp on ${n} of ${all.length} leads`);
   process.exit(0);
 }
 

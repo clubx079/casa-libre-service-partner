@@ -80,7 +80,7 @@ export function workspaceApi(uuid, token) {
     lenderLeads: () => r('/lender/leads'),
     lenderLead: (id) => r(`/lender/leads/${encodeURIComponent(id)}`),
     saveLenderLead: (id, body) => r(`/lender/leads/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
-    lenderBatches: () => r('/lender/batches'),
+    lenderBatches: () => r('/lender/batches?grades=ABC'),
     createLenderBatch: (body) => r('/lender/batches', { method: 'POST', body }),
     lenderBatchUrl: (id, file) => `/api${base}/lender/batches/${encodeURIComponent(id)}/${file}?token=${encodeURIComponent(token)}`,
     exportLenderLeads: async (ids) => {

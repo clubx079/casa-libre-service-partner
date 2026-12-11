@@ -41,6 +41,9 @@ const STATUS_VALUES = new Set(SALES_STATUSES.map((s) => s.value));
 export const statusInfo = (v) => SALES_STATUSES.find((s) => s.value === v) || SALES_STATUSES[0];
 export const validStatus = (v) => STATUS_VALUES.has(v);
 
+/** List tabs shown in the UI (grades are internal only). */
+export const LIST_FILTERS = [{ value: 'LIVE', label: 'All leads' }, { value: 'blocked', label: 'Blocked' }];
+
 export const GRADE_FILTERS = [
   { value: 'AB', label: 'A + B' }, { value: 'A', label: 'A' }, { value: 'B', label: 'B' }, { value: 'C', label: 'C' },
   { value: 'blocked', label: 'Blocked' }, { value: 'ALL', label: 'All' },
@@ -56,6 +59,7 @@ export function filterLeads(rows, f = {}) {
     if (grade === 'blocked') { if (!l.blocked) return false; }
     else {
       if (l.blocked && grade !== 'ALL') return false;
+      // LIVE: every lead that is not blocked
       if (grade === 'AB' && !['A', 'B'].includes(l.grade)) return false;
       if (['A', 'B', 'C'].includes(grade) && l.grade !== grade) return false;
     }
@@ -115,6 +119,11 @@ export function leadKpis(rows) {
     abWithPhone: ab.filter((l) => l.phone).length,
     ownerEmailsVerified: kept.filter((l) => l.owner_email_status === 'verified').length,
     ab: ab.length,
+    withOwner: kept.filter((l) => l.owner_name).length,
+    ownerConfirmed: kept.filter((l) => l.owner_confirmed).length,
+    withPhone: kept.filter((l) => l.phone || l.owner_phone).length,
+    withOwnerEmail: kept.filter((l) => l.owner_email).length,
+    runningAds: kept.filter((l) => l.google_ads === 'yes').length,
     worked: kept.filter((l) => (l.sales_status || 'new') !== 'new').length,
   };
 }

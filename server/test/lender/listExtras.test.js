@@ -25,7 +25,21 @@ describe('sql/006 columns on the row', () => {
     l.signals = { ...(l.signals || {}), traffic: { tier: 'low', visitBand: 'under 500' }, marketing: { verdict: 'not marketing' } };
     l.contacts = { ...(l.contacts || {}), business: { emails: [], phones: [], whatsapp: [{ value: '+1 305 555 0102', e164: '+13055550102' }] } };
     const row = toLeadRow(l, { workspaceUuid: 'w' });
-    expect(row).toMatchObject({ visit_band: 'under 500', marketing: 'not marketing', whatsapp: '+13055550102' });
+    expect(row).toMatchObject({ visit_band: 'under 500 (est.)', marketing: 'not marketing', whatsapp: '+13055550102' });
     expect(EXTRA_LIST_COLUMNS).toEqual(['visit_band', 'marketing', 'whatsapp']);
+  });
+});
+
+describe('traffic tier from DataForSEO', async () => {
+  const { trafficTier, visitText } = await import('../../src/lender/leadDb.js');
+  it('uses the Google estimate when DataForSEO answered', () => {
+    const l = { signals: { traffic: { tier: 'none', visitBand: 'under 500' }, dataforseo: { ok: true, organicTraffic: 1234, paidTraffic: 0 } } };
+    expect(trafficTier(l)).toBe('medium');
+    expect(visitText(l)).toBe('1,234');
+  });
+  it('falls back to the free estimate', () => {
+    const l = { signals: { traffic: { tier: 'low', visitBand: '500-2,000' } } };
+    expect(trafficTier(l)).toBe('low');
+    expect(visitText(l)).toBe('500-2,000 (est.)');
   });
 });

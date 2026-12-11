@@ -81,6 +81,23 @@ export function applyImports(lenders, importsById) {
 const BATCH_TABLE_HINT = 'Rep batches need the DB update sql/005_rep_batches.sql (run it once in the SQL editor).';
 
 /** One lender → one lender_leads row (summary columns + full record + the engine's CSV row). */
+// Traffic tier and visits text: DataForSEO's Google estimate when we have it, else the free Chrome-bucket estimate.
+const dfsOk = (l) => (l.signals?.dataforseo?.ok ? l.signals.dataforseo : null);
+export function trafficTier(l) {
+  const d = dfsOk(l);
+  if (d) {
+    const v = (Number(d.organicTraffic) || 0) + (Number(d.paidTraffic) || 0);
+    return v >= 10000 ? 'high' : v >= 1000 ? 'medium' : v > 0 ? 'low' : 'none';
+  }
+  return l.signals?.traffic?.tier || null;
+}
+export function visitText(l) {
+  const d = dfsOk(l);
+  if (d) return `${((Number(d.organicTraffic) || 0) + (Number(d.paidTraffic) || 0)).toLocaleString('en-US')}`;
+  const b = l.signals?.traffic?.visitBand;
+  return b ? `${b} (est.)` : null;
+}
+
 export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null, rank = null, now = new Date().toISOString() } = {}) {
   const d = dialerFields(l);
   const csv = {};
@@ -117,8 +134,8 @@ export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null,
     google_ads: l.signals?.dataforseo?.runningGoogleAds ? 'yes' : adsText(l.signals?.googleAds) ?? (l.signals?.dataforseo?.ok ? 'no' : null),
     reviews: int(l.signals?.gbp?.reviews),
     rating: num(l.signals?.gbp?.rating),
-    traffic_tier: l.signals?.traffic?.tier || null,
-    visit_band: l.signals?.dataforseo?.ok ? `${l.signals.dataforseo.organicTraffic.toLocaleString('en-US')} (Google, DataForSEO)` : l.signals?.traffic?.visitBand || null,
+    traffic_tier: trafficTier(l),
+    visit_band: visitText(l),
     marketing: l.signals?.marketing?.verdict || null,
     whatsapp: l.contacts?.owner?.whatsapp?.e164 || l.contacts?.owner?.whatsapp?.value || l.contacts?.business?.whatsapp?.[0]?.e164 || l.contacts?.business?.whatsapp?.[0]?.value || null,
     loans: int(l.activity?.loans),
