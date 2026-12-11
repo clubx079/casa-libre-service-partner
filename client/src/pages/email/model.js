@@ -47,7 +47,7 @@ export const isEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s || '')
 
 /** Everything the Overview and other pages count from the stored state. */
 export function summarize(state) {
-  const { inboxes, domains, campaigns, lists, rules, setup } = state
+  const { inboxes, domains, campaigns, lists, rules } = state
   const by = (s) => inboxes.filter((i) => i.status === s).length
   const active = inboxes.filter((i) => i.status !== 'paused' && i.status !== 'signin')
   const capacity = active.reduce((s, i) => s + (Number(i.dailyLimit) || 0), 0)
@@ -62,16 +62,24 @@ export function summarize(state) {
   const verifiedLists = lists.filter((l) => l.contacts.length && l.contacts.every((c) => c.mv !== 'not_checked'))
   const targetInboxes = TARGET.domains * TARGET.inboxesPerDomain
 
-  const steps = [
-    { label: `Buy ${TARGET.domains} outreach domains (never Casa-Libre domains)`, done: domains.length >= TARGET.domains, progress: `${domains.length} of ${TARGET.domains}`, page: 'domains' },
-    { label: 'Set SPF, DKIM and DMARC on every domain', done: domains.length > 0 && dnsIssues.length === 0, progress: `${domains.length - dnsIssues.length} of ${domains.length}`, page: 'domains' },
-    { label: `Create ${TARGET.inboxesPerDomain} Google Workspace inboxes per domain`, done: inboxes.length >= targetInboxes, progress: `${inboxes.length} of ${targetInboxes}`, page: 'inboxes' },
-    { label: 'Turn on Instantly warm-up for every inbox', done: inboxes.length > 0 && inboxes.every((i) => i.warmup === 'on'), progress: `${inboxes.filter((i) => i.warmup === 'on').length} of ${inboxes.length}`, page: 'inboxes' },
-    { label: 'Add every domain to Google Postmaster Tools', done: !!setup.postmaster, manual: 'postmaster', page: 'rules' },
-    { label: 'Verify a contact list with MillionVerifier', done: verifiedLists.length > 0, progress: `${verifiedLists.length} of ${lists.length} lists`, page: 'lists' },
-    { label: 'Write the first campaign draft', done: campaigns.length > 0, progress: `${campaigns.length} drafts`, page: 'campaigns' },
-    { label: 'Connect the sending engine', done: false, progress: 'Not built yet' },
-  ]
+  // Sending totals: campaigns carry stats once the sending engine reports them; until then every count is 0.
+  const stat = (k) => campaigns.reduce((n, c) => n + (Number(c.stats?.[k]) || 0), 0)
+  const sentTotal = Math.max(stat('sent'), inboxes.reduce((n, i) => n + (Number(i.sentTotal) || 0), 0))
+  const totals = {
+    sent: sentTotal,
+    sentWeek: stat('sentWeek'),
+    delivered: stat('delivered'),
+    opens: stat('opens'),
+    clicks: stat('clicks'),
+    replies: stat('replies'),
+    positive: stat('positive'),
+    bounces: Math.max(stat('bounces'), bounces),
+  }
+  const rate = (n) => (sentTotal ? (n / sentTotal) * 100 : null)
+  const contactCounts = lists.reduce((acc, l) => {
+    l.contacts.forEach((c) => { acc[c.mv] = (acc[c.mv] || 0) + 1 })
+    return acc
+  }, {})
 
   return {
     total: inboxes.length,
@@ -81,7 +89,17 @@ export function summarize(state) {
     signin: by('signin'),
     capacity, blockedCapacity, sent, bounces,
     bounceRate: sent ? (bounces / sent) * 100 : null,
-    dnsIssues, worstSpam, overSpam, contacts, verifiedLists, targetInboxes, steps,
+    dnsIssues, worstSpam, overSpam, contacts, verifiedLists, targetInboxes,
+    totals,
+    openRate: rate(totals.opens),
+    clickRate: rate(totals.clicks),
+    replyRate: rate(totals.replies),
+    totalBounceRate: rate(totals.bounces),
+    activeCampaigns: campaigns.filter((c) => c.status === 'active' || c.status === 'running').length,
+    draftCampaigns: campaigns.filter((c) => (c.status || 'draft') === 'draft').length,
+    validContacts: contactCounts.valid || 0,
+    uncheckedContacts: contactCounts.not_checked || 0,
+    suppressed: (state.suppression || []).length,
   }
 }
 
