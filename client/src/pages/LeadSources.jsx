@@ -228,7 +228,7 @@ function Source({ s }) {
       <span className="font-semibold text-ink">{s.tool}</span>
       {s.text ? <span className="text-body"> - {scrub(s.text)}</span> : null}
       {s.at ? <span className="text-muted"> ({day(s.at)})</span> : null}
-      {s.url ? <> <a href={s.url} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-info underline underline-offset-2">open page</a></> : null}
+      {s.url ? <div><a href={s.url} target="_blank" rel="noopener noreferrer" className="break-all text-[12px] text-info underline underline-offset-2">{s.url}</a></div> : null}
     </li>
   )
 }
