@@ -132,7 +132,7 @@ export function Modal({ title, subtitle, onClose, children, wide }) {
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center px-4" role="dialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 bg-ink/30 backdrop-blur-sm" onClick={onClose} />
-      <div className={`cl-scroll relative max-h-[90vh] w-full overflow-y-auto rounded-card border border-ink/12 bg-card p-6 shadow-hard-soft ${wide ? 'max-w-[760px]' : 'max-w-[440px]'}`}>
+      <div className={`cl-scroll relative max-h-[90vh] w-full overflow-y-auto rounded-card border border-ink/12 bg-card p-6 shadow-hard-soft ${wide === 'xl' ? 'max-w-[1040px]' : wide ? 'max-w-[760px]' : 'max-w-[440px]'}`}>
         <div className="mb-5 flex items-start justify-between gap-4">
           <div className="min-w-0">
             <h2 className="text-[19px] font-bold tracking-head">{title}</h2>

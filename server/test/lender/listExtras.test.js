@@ -26,7 +26,7 @@ describe('sql/006 columns on the row', () => {
     l.contacts = { ...(l.contacts || {}), business: { emails: [], phones: [], whatsapp: [{ value: '+1 305 555 0102', e164: '+13055550102' }] } };
     const row = toLeadRow(l, { workspaceUuid: 'w' });
     expect(row).toMatchObject({ visit_band: 'under 500 (est.)', marketing: 'not marketing', whatsapp: '+13055550102' });
-    expect(EXTRA_LIST_COLUMNS).toEqual(['visit_band', 'marketing', 'whatsapp']);
+    expect(EXTRA_LIST_COLUMNS).toEqual(['visit_band', 'marketing', 'whatsapp', 'business_phone', 'business_email', 'business_email_status']);
   });
 });
 
@@ -41,5 +41,17 @@ describe('traffic tier from DataForSEO', async () => {
     const l = { signals: { traffic: { tier: 'low', visitBand: '500-2,000' } } };
     expect(trafficTier(l)).toBe('low');
     expect(visitText(l)).toBe('500-2,000 (est.)');
+  });
+});
+
+describe('business contacts on the row (sql/007)', () => {
+  it('keeps owner and business phone / email apart', () => {
+    const l = newLender({ company: 'X', website: 'https://x.com' });
+    l.contacts = {
+      owner: { phone: { value: '(401) 555-0100', e164: '+14015550100', confidence: 'confirmed' }, email: { value: 'o@x.com', status: 'verified' } },
+      business: { phones: [{ value: '(800) 555-0199', type: 'toll_free' }, { value: '(401) 555-0123', e164: '+14015550123', type: 'landline' }], emails: [{ value: 'bad@x.com', status: 'invalid' }, { value: 'info@x.com', status: 'catch_all' }] },
+    };
+    const row = toLeadRow(l, { workspaceUuid: 'w' });
+    expect(row).toMatchObject({ owner_phone: '+14015550100', owner_email: 'o@x.com', business_phone: '+14015550123', business_email: 'info@x.com', business_email_status: 'catch_all' });
   });
 });

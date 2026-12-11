@@ -5,9 +5,9 @@
 // Grok merge, syncRun() copies the run's lenders here. A sync never sends the sales_* columns, so status and
 // notes survive re-syncs. Credentials: LEADFINDER_DB_URL + LEADFINDER_DB_SECRET_KEY (server-side only).
 import path from 'node:path';
-import { loadState, rankLenders, dialerFields, CSV_COLUMNS, realOwnerEmail, withoutGuesses } from './export.js';
+import { loadState, rankLenders, dialerFields, CSV_COLUMNS, realOwnerEmail, withoutGuesses, bestBusinessPhone, bestBusinessEmail } from './export.js';
 import { researchCompleteness } from './research.js';
-import { LIST_COLUMNS, EXTRA_LIST_COLUMNS, validStatus } from './leadView.js';
+import { LIST_COLUMNS, EXTRA_LIST_COLUMNS, EXTRA_COLUMN_GROUPS, validStatus } from './leadView.js';
 import { mergeMissing } from './importCsv.js';
 import { pickBatch, nextBatchId, availableByTimezone, BATCH_GRADES, BATCH_SIZE } from './reps.js';
 import { carryGrokActivity, mergeGrokActivity } from './grokActivity.js';
@@ -44,9 +44,19 @@ export function leadDbSettings(env = process.env) {
 }
 export const leadDbConfigured = (env = process.env) => Boolean(leadDbSettings(env));
 
-// sql/006 not run yet -> the extra list columns are left out of writes and the list (checked once per process).
-let extrasMissing = false;
-const withoutExtras = (row) => { const o = { ...row }; for (const k of EXTRA_LIST_COLUMNS) delete o[k]; return o; };
+// Later SQL files not run yet -> their columns are left out of writes and the list (newest group dropped first,
+// checked once per process).
+let extraGroups = EXTRA_COLUMN_GROUPS.length;
+const extraCols = () => EXTRA_COLUMN_GROUPS.slice(0, extraGroups).flat();
+const trimExtras = (row) => { const keep = new Set(extraCols()); const o = { ...row }; for (const k of EXTRA_LIST_COLUMNS) if (!keep.has(k)) delete o[k]; return o; };
+async function withExtras(fn) {
+  for (;;) {
+    try { return await fn(); } catch (e) {
+      if (![400, 503].includes(e.status) || extraGroups === 0) throw e;
+      extraGroups -= 1;
+    }
+  }
+}
 
 export class LeadDbError extends Error {
   constructor(message, status = 500) { super(message); this.status = status; }
@@ -138,6 +148,9 @@ export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null,
     visit_band: visitText(l),
     marketing: l.signals?.marketing?.verdict || null,
     whatsapp: l.contacts?.owner?.whatsapp?.e164 || l.contacts?.owner?.whatsapp?.value || l.contacts?.business?.whatsapp?.[0]?.e164 || l.contacts?.business?.whatsapp?.[0]?.value || null,
+    business_phone: (() => { const p = bestBusinessPhone(l); return p ? p.e164 || p.value : null; })(),
+    business_email: bestBusinessEmail(l)?.value || null,
+    business_email_status: bestBusinessEmail(l)?.status || null,
     loans: int(l.activity?.loans),
     last_loan: day(l.activity?.lastLoan),
     loans_90d: int(l.activity?.last90),
@@ -193,12 +206,8 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
       for (let i = 0; i < rows.length; i += 50) {
         const part = rows.slice(i, i + 50);
         const send = (body) => call('lender_leads?on_conflict=workspace_uuid,id', { method: 'POST', body, prefer: 'resolution=merge-duplicates,return=minimal' });
-        // Before sql/006 the extra list columns do not exist: send the rows without them instead of failing the sync.
-        if (extrasMissing) { await send(part.map(withoutExtras)); continue; }
-        try { await send(part); } catch (e) {
-          if (e.status !== 503) throw e;
-          extrasMissing = true; await send(part.map(withoutExtras));
-        }
+        // Columns of SQL files not run yet are left out instead of failing the sync.
+        await withExtras(() => send(part.map(trimExtras)));
       }
       return { lenders: rows.length };
     },
@@ -343,8 +352,7 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
       const [leads, runs] = await Promise.all([
         (async () => {
           const q2 = (cols) => call(`lender_leads?select=${cols.join(',')}&${ws(workspaceUuid)}&order=grade.asc.nullslast,points.desc.nullslast&limit=10000`);
-          if (!extrasMissing) { try { return await q2([...LIST_COLUMNS, ...EXTRA_LIST_COLUMNS]); } catch (e) { if (e.status !== 503) throw e; extrasMissing = true; } }
-          return q2(LIST_COLUMNS);
+          return withExtras(() => q2([...LIST_COLUMNS, ...extraCols()]));
         })(),
         call(`lender_lead_runs?select=name,job_id,run_at,states,lenders,grade_a,grade_b,grade_c,blocked,synced_at&${ws(workspaceUuid)}&order=synced_at.desc`),
       ]);

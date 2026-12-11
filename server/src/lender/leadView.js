@@ -9,14 +9,19 @@ export const LIST_COLUMNS = [
   'loans', 'last_loan', 'loans_90d', 'why_fit', 'research_score', 'sales_status', 'sales_note', 'sales_updated_at',
   'sales_updated_by', 'first_seen', 'updated_at',
 ];
-// Added by sql/006 (visit estimate, marketing verdict, WhatsApp). The list falls back to LIST_COLUMNS until it is run.
-export const EXTRA_LIST_COLUMNS = ['visit_band', 'marketing', 'whatsapp'];
+// Columns added by later SQL files, oldest first: sql/006 (visit estimate, marketing, WhatsApp), sql/007 (business
+// phone + email). If a file is not run yet the newest group is dropped first, so older columns keep working.
+export const EXTRA_COLUMN_GROUPS = [
+  ['visit_band', 'marketing', 'whatsapp'],
+  ['business_phone', 'business_email', 'business_email_status'],
+];
+export const EXTRA_LIST_COLUMNS = EXTRA_COLUMN_GROUPS.flat();
 
 // How complete a lead's contact data is, for the 'Data' column and the default order (most complete +
 // most confirmed first). have/of = fields present; confirmed = facts proven by a second source or a mailbox check.
 export const COMPLETENESS_FIELDS = [
   ['owner', (l) => l.owner_name], ['owner email', (l) => l.owner_email], ['owner phone', (l) => l.owner_phone],
-  ['owner LinkedIn', (l) => l.owner_linkedin], ['phone', (l) => l.phone], ['email', (l) => l.email],
+  ['owner LinkedIn', (l) => l.owner_linkedin], ['business phone', (l) => l.business_phone || l.phone], ['business email', (l) => l.business_email || l.email],
   ['reviews', (l) => l.reviews != null], ['traffic', (l) => l.traffic_tier], ['loans', (l) => l.loans > 0],
 ];
 export function completeness(l) {
@@ -71,7 +76,7 @@ export function filterLeads(rows, f = {}) {
     if (f.state && f.state !== 'any' && l.state !== f.state && !(l.lends_in || []).includes(f.state)) return false;
     if (f.run && f.run !== 'any' && l.run_name !== f.run) return false;
     if (q) {
-      const hay = [l.company, l.domain, l.website, l.owner_name, l.owner_title, l.city, l.state, ...(l.lends_in || []), l.phone, l.email].map(str).join(' ').toLowerCase();
+      const hay = [l.company, l.domain, l.website, l.owner_name, l.owner_title, l.city, l.state, ...(l.lends_in || []), l.phone, l.email, l.owner_phone, l.owner_email, l.business_phone, l.business_email].map(str).join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;

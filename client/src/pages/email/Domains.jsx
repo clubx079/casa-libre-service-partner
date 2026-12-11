@@ -4,7 +4,7 @@ import { Badge, Button, Card, Empty, Field, Modal, Page, inputClass } from '../.
 import { num } from '../../format.js'
 import { TARGET, isProtectedDomain } from './seed.js'
 import { dropItem, newId, patchItem } from './store.js'
-import { DnsStatus, EngineNotice, Progress, TableCard } from './shared.jsx'
+import { DnsStatus, Progress, TableCard } from './shared.jsx'
 import { cellClass, DNS_STATES, pauseDomain, pctText, removeClass, resumeDomain, rowClass } from './model.js'
 
 
@@ -30,7 +30,6 @@ export default function Domains({ state, update }) {
   return (
     <Page title="Domains" subtitle="Separate outreach domains we buy and own. SPF, DKIM and DMARC must be set on every one."
       actions={<Button variant="primary" onClick={() => setEditing({})}><Plus size={15} aria-hidden /> Add domain</Button>}>
-      <EngineNotice>DNS records are not checked automatically yet: click SPF, DKIM or DMARC to set what you saw in the DNS settings.</EngineNotice>
 
       <Card title="Target setup" note={`${TARGET.domains} outreach domains x ${TARGET.inboxesPerDomain} inboxes`}>
         <div className="grid gap-4 sm:grid-cols-2">

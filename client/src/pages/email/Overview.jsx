@@ -1,6 +1,5 @@
 import { Card, Page, StatTile } from '../../ui.jsx'
 import { num } from '../../format.js'
-import { EngineNotice } from './shared.jsx'
 import { pctText, summarize } from './model.js'
 
 export default function Overview({ state }) {
@@ -10,7 +9,6 @@ export default function Overview({ state }) {
 
   return (
     <Page title="Email campaigns" subtitle="Cold email from domains and inboxes we own, with warm-up kept on in Instantly.">
-      <EngineNotice />
 
       <Card title="Sending totals" note="All campaigns, all time">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">

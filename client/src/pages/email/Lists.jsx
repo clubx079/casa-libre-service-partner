@@ -5,7 +5,7 @@ import { dateTime, num } from '../../format.js'
 import { navigate } from '../../router.js'
 import { contactsFromText, MAX_IMPORT } from './csv.js'
 import { dropItem, newId, patchItem } from './store.js'
-import { EngineNotice, MvStatus, TableCard } from './shared.jsx'
+import { MvStatus, TableCard } from './shared.jsx'
 import { cellClass, isEmail, MV, MV_KEYS, reasonLabel, removeClass, rowClass, SUPPRESSION_REASONS } from './model.js'
 
 const MV_BLOCKED = 'MillionVerifier is not connected yet. Set results by hand, or import a CSV that already has them.'
@@ -31,7 +31,6 @@ export default function Lists({ state, update, tab = 'lists', base }) {
   return (
     <Page title="Lists and verification" subtitle="Contact lists, their MillionVerifier results, and the addresses that are never emailed."
       actions={tab === 'lists' && <Button variant="primary" onClick={() => setImporting(true)}><Plus size={15} aria-hidden /> New list</Button>}>
-      <EngineNotice>Lists are kept in this browser. MillionVerifier checks are not connected yet; results can be set by hand or imported from a MillionVerifier CSV.</EngineNotice>
       {error && <ErrorBanner>{error}</ErrorBanner>}
 
       <div className="flex flex-wrap gap-1.5">

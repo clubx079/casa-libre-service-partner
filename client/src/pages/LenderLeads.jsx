@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Component, useCallback, useEffect, useMemo, useState } from 'react'
 import { Contact, Download, Radar } from 'lucide-react'
 import { Badge, Button, Card, Empty, ErrorBanner, inputClass, Modal, Page, StatTile, Tab } from '../ui.jsx'
 import { dateTime, num } from '../format.js'
 import { LIST_FILTERS, SALES_STATUSES, statusInfo, filterLeads, sortLeads, leadKpis, completeness } from '../../../server/src/lender/leadView.js'
 import { explainLead, stepCounts } from '../../../server/src/lender/explain.js'
 import GrokDiscovery from './GrokDiscovery.jsx'
+import LeadSources from './LeadSources.jsx'
 
 // Every lender lead of this workspace (Lead Finder DB): filters, full research per lead with its sources,
 // sales status + call notes, CSV export of the filtered list (engine columns first, then the sales columns).
@@ -14,6 +15,11 @@ const TRAFFIC_TONE = { high: 'bad', medium: 'warn', low: 'ok', none: 'ok' } // l
 const STATUS_TONE = { neutral: 'neutral', info: 'info', success: 'ok', warning: 'warn', danger: 'bad' }
 const EMAIL_TONE = { verified: 'ok', catch_all: 'warn', risky: 'warn', guess: 'neutral', unknown: 'neutral', invalid: 'bad' }
 const nice = (s) => String(s ?? '').replace(/_/g, ' ')
+const EMAIL_LABEL = { verified: 'verified', catch_all: 'catch-all', unknown: 'not checked', invalid: 'invalid', risky: 'risky', seen: 'not checked' }
+const emailLabel = (st) => EMAIL_LABEL[st] || nice(st || 'not checked')
+// Business contacts: own columns after sql/007; before that, the summary phone/email when it is not the owner's.
+const bizPhone = (l) => l.business_phone || (l.phone && l.phone !== l.owner_phone ? l.phone : null)
+const bizEmail = (l) => l.business_email || (l.email && l.email !== l.owner_email ? l.email : null)
 
 function A({ href, children }) {
   if (!href) return null
@@ -160,6 +166,14 @@ function LeadDetail({ api, id, onSaved }) {
   }
 
   if (!lead) return err ? <ErrorBanner>{err}</ErrorBanner> : <p className="text-[12px] text-muted">Loading…</p>
+  return (
+    <LeadErrorBoundary>
+      <LeadView lead={lead} note={note} setNote={setNote} save={save} saving={saving} err={err} raw={raw} setRaw={setRaw} />
+    </LeadErrorBoundary>
+  )
+}
+
+export function LeadView({ lead, note, setNote, save, saving, err, raw, setRaw }) {
   const l = lead.data || {}
   const s = l.signals || {}; const c = l.contacts || {}; const o = l.decisionMaker
   const ads = s.googleAds || {}; const g = s.gbp; const t = s.traffic || {}; const site = s.site || {}; const tags = s.tags || {}
@@ -193,6 +207,10 @@ function LeadDetail({ api, id, onSaved }) {
         </div>
       </div>
 
+      <Section title="Data points and sources">
+        <LeadSources lead={lead} />
+      </Section>
+
       {lead.why_fit && (
         <Section title="Why they fit">
           <div className="rounded-r-[10px] border-l-[3px] border-ok bg-ok-bg px-3 py-2 text-[13px] text-body">{lead.why_fit}</div>
@@ -203,14 +221,18 @@ function LeadDetail({ api, id, onSaved }) {
         <Section title="Pitch">
           {l.pitch.opener && <p className="rounded-r-[10px] border-l-[3px] border-info bg-bone px-3 py-2 text-[13px] text-body">{l.pitch.opener}</p>}
           <ol className="ml-5 mt-2 list-decimal space-y-1 text-[13px]">
-            {l.pitch.gaps.map((g, i) => (
+            {l.pitch.gaps.map((g, i) => (typeof g === 'string' || !g?.fact ? (
+              <li key={i}>{typeof g === 'string' ? g : g?.offer || ''}</li>
+            ) : (
               <li key={i}><b>{g.fact[0].toUpperCase() + g.fact.slice(1)}</b>: {g.offer} <span className="text-[11px] text-muted">({g.source}{g.url ? ' ' : ''}{g.url && <A href={g.url}>[link]</A>})</span></li>
-            ))}
+            )))}
           </ol>
           <p className="mt-1 text-[11px] text-muted">Only gaps the engine saw on this lead; anything not checked is left out.</p>
         </Section>
       )}
 
+      <details className="mt-6 rounded-[14px] border border-line px-4 py-3">
+        <summary className="cursor-pointer text-[13px] font-semibold text-ink">All research details (people, every source, step-by-step trail, raw record)</summary>
       <Section title="Owner / decision maker">
         {o ? (
           <KV rows={[
@@ -303,9 +325,20 @@ function LeadDetail({ api, id, onSaved }) {
         <Button variant="small" onClick={() => setRaw((v) => !v)}>{raw ? 'Hide' : 'Show'} all fields</Button>
         {raw && <pre className="cl-scroll mt-2 max-h-[360px] overflow-auto whitespace-pre-wrap break-all rounded-input border border-line bg-bone p-2 text-[11px]">{JSON.stringify(l, null, 2)}</pre>}
       </Section>
+      </details>
       <p className="mt-4 text-[11px] text-muted">Run {lead.run_name || '-'}{lead.rep_batch ? ` - rep batch ${lead.rep_batch}` : ''}{l.leadSource ? ` - source ${l.leadSource}` : ''} - first seen {dateTime(lead.first_seen)} - updated {dateTime(lead.updated_at)}</p>
     </div>
   )
+}
+
+// One bad record must never blank the whole page: show the error inside the lead window instead.
+class LeadErrorBoundary extends Component {
+  constructor(props) { super(props); this.state = { error: null } }
+  static getDerivedStateFromError(error) { return { error } }
+  render() {
+    if (this.state.error) return <ErrorBanner>This lead could not be shown ({String(this.state.error.message || this.state.error)}). The other leads are fine.</ErrorBanner>
+    return this.props.children
+  }
 }
 
 const selectClass = 'rounded-input border border-ink/20 bg-card px-2.5 py-2 text-[13px]'
@@ -460,7 +493,7 @@ export default function LenderLeads({ api }) {
                   <table className="w-full min-w-[1100px] text-left text-[13px]">
                     <thead className="border-b border-line bg-bone">
                       <tr className="text-[10px] font-semibold uppercase tracking-wider text-muted">
-                        {th('complete', 'Data', true)}{th('company', 'Company')}{th('owner', 'Owner')}{th(null, 'Phone')}{th(null, 'Email')}
+                        {th('complete', 'Data', true)}{th('company', 'Company')}{th('owner', 'Owner')}{th(null, 'Owner phone')}{th(null, 'Business phone')}{th(null, 'Owner email')}{th(null, 'Business email')}
                         {th(null, 'Ads')}{th(null, 'Traffic')}{th(null, 'Marketing')}{th('reviews', 'Reviews', true)}{th('loans', 'Loans', true)}{th('last_loan', 'Last loan')}{th('state', 'HQ')}{th('research', 'Research', true)}{th('status', 'Sales')}
                       </tr>
                     </thead>
@@ -472,8 +505,10 @@ export default function LenderLeads({ api }) {
                             <td className="px-3 py-2.5 text-right font-mono text-xs" title={(() => { const c = completeness(l); return c.missing.length ? 'Missing: ' + c.missing.join(', ') : 'All data points found' })()}>{(() => { const c = completeness(l); return <>{c.have}/{c.of}{c.confirmed ? <div className="text-[11px] text-ok">{c.confirmed} confirmed</div> : null}</> })()}</td>
                             <td className="px-3 py-2.5"><b className="text-ink">{l.company}</b>{l.blocked ? <> <Badge tone="bad">blocked</Badge></> : null}<div className="text-[11px] text-muted">{l.domain}</div></td>
                             <td className="px-3 py-2.5">{l.owner_name ? <>{l.owner_name} {l.owner_confirmed && <Badge tone="ok">confirmed</Badge>}<div className="text-[11px] text-muted">{l.owner_title}</div></> : <span className="text-muted">-</span>}</td>
-                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{l.phone || <span className="text-muted">-</span>}{l.whatsapp ? <div className="text-[11px] text-muted">WhatsApp {l.whatsapp}</div> : null}</td>
-                            <td className="px-3 py-2.5 text-[12px]">{l.email ? <>{l.email}<div><Badge tone={l.email === l.owner_email ? (EMAIL_TONE[l.owner_email_status] || 'neutral') : 'neutral'}>{l.email === l.owner_email ? `owner ${nice(l.owner_email_status)}` : 'business'}</Badge></div></> : <span className="text-muted">-</span>}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{l.owner_phone || <span className="text-muted">-</span>}{l.whatsapp ? <div className="text-[11px] text-muted">WhatsApp {l.whatsapp}</div> : null}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{bizPhone(l) || <span className="text-muted">-</span>}</td>
+                            <td className="px-3 py-2.5 text-[12px]">{l.owner_email ? <>{l.owner_email}<div><Badge tone={EMAIL_TONE[l.owner_email_status] || 'neutral'}>{emailLabel(l.owner_email_status)}</Badge></div></> : <span className="text-muted">-</span>}</td>
+                            <td className="px-3 py-2.5 text-[12px]">{bizEmail(l) ? <>{bizEmail(l)}{l.business_email_status ? <div><Badge tone={EMAIL_TONE[l.business_email_status] || 'neutral'}>{emailLabel(l.business_email_status)}</Badge></div> : null}</> : <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5">{l.google_ads || '-'}</td>
                             <td className="px-3 py-2.5 text-[12px]">{l.traffic_tier ? <Badge tone={TRAFFIC_TONE[l.traffic_tier] || 'neutral'}>{l.traffic_tier}</Badge> : <span className="text-muted">-</span>}{l.visit_band ? <div className="mt-1 whitespace-nowrap font-mono text-[12px] text-ink">{l.visit_band}<span className="font-sans text-[11px] text-muted"> visits/mo</span></div> : null}</td>
                             <td className="px-3 py-2.5 text-[12px]">{l.marketing ? <Badge tone={MARKETING_TONE[l.marketing] || 'neutral'}>{l.marketing}</Badge> : <span className="text-muted">-</span>}</td>
@@ -499,7 +534,7 @@ export default function LenderLeads({ api }) {
       )}
 
       {openLead && (
-        <Modal title={openLead.company} subtitle={openLead.owner_name ? `${openLead.owner_name}${openLead.owner_title ? `, ${openLead.owner_title}` : ''}` : 'Owner not found'} onClose={() => setOpen(null)} wide>
+        <Modal title={openLead.company} subtitle={openLead.owner_name ? `${openLead.owner_name}${openLead.owner_title ? `, ${openLead.owner_title}` : ''}` : 'Owner not found'} onClose={() => setOpen(null)} wide="xl">
           <LeadDetail key={openLead.id} api={api} id={openLead.id} onSaved={onSaved} />
         </Modal>
       )}

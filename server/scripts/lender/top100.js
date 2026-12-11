@@ -61,18 +61,26 @@ if (!apply) {
 
 // --resave-extras: fill visit_band / marketing / whatsapp from each stored record (no paid calls, nothing deleted)
 if (has('--resave-extras')) {
-  let n = 0;
+  let n = 0; let states = 0; let bizCols = true;
+  const AREA = { 316: 'KS', 262: 'WI', 602: 'AZ', 480: 'AZ', 623: 'AZ', 949: 'CA', 213: 'CA', 435: 'UT', 385: 'UT', 801: 'UT', 952: 'MN', 301: 'MD', 410: 'MD', 502: 'KY', 617: 'MA', 857: 'MA' };
+  const areaState = (p) => { const d = String(p || '').replace(/\D/g, ''); const m = d.match(/^1?(\d{3})\d{7}$/); return m ? AREA[m[1]] || null : null; };
   for (const row of all) {
     const l = row.data && typeof row.data === 'object' ? row.data : null;
     if (!l) continue;
     const full = toLeadRow(l, { workspaceUuid: ws, jobId: row.job_id, runName: row.run_name, rank: row.rank });
-    await call(`lender_leads?${W}&id=eq.${encodeURIComponent(row.id)}`, {
-      method: 'PATCH', prefer: 'return=minimal',
-      body: { traffic_tier: full.traffic_tier ?? null, visit_band: full.visit_band ?? null, marketing: full.marketing ?? null, whatsapp: full.whatsapp ?? null },
-    });
+    const body = { traffic_tier: full.traffic_tier ?? null, visit_band: full.visit_band ?? null, marketing: full.marketing ?? null, whatsapp: full.whatsapp ?? null };
+    // No state saved: take it from the phone's US area code (only codes listed below; never guessed beyond that).
+    if (!row.state) { const st = areaState(row.owner_phone || row.phone); if (st) { body.state = st; states++; } }
+    const where = `lender_leads?${W}&id=eq.${encodeURIComponent(row.id)}`;
+    const biz = { business_phone: full.business_phone ?? null, business_email: full.business_email ?? null, business_email_status: full.business_email_status ?? null };
+    if (bizCols) {
+      try { await call(where, { method: 'PATCH', prefer: 'return=minimal', body: { ...body, ...biz } }); n++; continue; }
+      catch (e) { if (e.status !== 400) throw e; bizCols = false; console.log('  (sql/007 not run: business phone / email columns skipped)'); }
+    }
+    await call(where, { method: 'PATCH', prefer: 'return=minimal', body });
     n++;
   }
-  console.log(`re-saved visit_band / marketing / whatsapp on ${n} of ${all.length} leads`);
+  console.log(`re-saved traffic / marketing / WhatsApp${bizCols ? ' / business phone + email' : ''} on ${n} of ${all.length} leads; state filled from the area code on ${states}`);
   process.exit(0);
 }
 

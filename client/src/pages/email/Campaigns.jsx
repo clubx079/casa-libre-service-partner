@@ -2,7 +2,7 @@ import { Megaphone, Plus } from 'lucide-react'
 import { Badge, Button, Empty, Page } from '../../ui.jsx'
 import { dateTime, num } from '../../format.js'
 import { dropItem, newId } from './store.js'
-import { EngineNotice, TableCard } from './shared.jsx'
+import { TableCard } from './shared.jsx'
 import { audienceText, cellClass, LAUNCH_BLOCKED, removeClass, rowClass } from './model.js'
 
 export default function Campaigns({ state, update, base }) {
@@ -21,7 +21,6 @@ export default function Campaigns({ state, update, base }) {
   return (
     <Page title="Campaigns" subtitle="A campaign is an audience, a sequence of emails and a sending schedule."
       actions={<Button variant="primary" href={`${root}/new`}><Plus size={15} aria-hidden /> New campaign</Button>}>
-      <EngineNotice>Campaigns are saved as drafts. Launching opens once the sending engine is connected.</EngineNotice>
 
       <TableCard minWidth={860} head={['Campaign', 'Audience', ['Emails', true], 'Status', 'Updated', ['Actions', true]]}
         empty={campaigns.length === 0 && (

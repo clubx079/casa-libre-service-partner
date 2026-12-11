@@ -3,7 +3,7 @@ import { ClipboardList } from 'lucide-react'
 import { Badge, Button, Card, Empty, Field, Page, inputClass } from '../../ui.jsx'
 import { DEFAULT_RULES } from './seed.js'
 import { dropItem, newId } from './store.js'
-import { EngineNotice, TableCard, Toggle } from './shared.jsx'
+import { TableCard, Toggle } from './shared.jsx'
 import { cellClass, pauseDomain, pctText, removeClass, rowClass, today } from './model.js'
 
 const ACTIONS = ['No action needed', 'Paused domain', 'Lowered daily limits', 'Fixed DNS records', 'Other']
@@ -17,7 +17,6 @@ const addDays = (iso, n) => {
 export default function Rules({ state, update }) {
   return (
     <Page title="Deliverability and rules" subtitle="The rules every campaign follows, and the weekly health check of each domain.">
-      <EngineNotice>These rules are saved now and will be enforced by the sending engine once it is connected.</EngineNotice>
       <RulesForm state={state} update={update} />
       <WeeklyChecks state={state} update={update} />
     </Page>

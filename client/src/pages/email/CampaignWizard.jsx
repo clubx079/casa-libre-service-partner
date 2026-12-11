@@ -5,7 +5,7 @@ import { navigate } from '../../router.js'
 import { num } from '../../format.js'
 import { DEFAULT_SCHEDULE, SAMPLE_LEAD, VARIABLES } from './seed.js'
 import { newId, patchItem } from './store.js'
-import { Choice, EngineNotice, Toggle } from './shared.jsx'
+import { Choice, Toggle } from './shared.jsx'
 import { audienceText, LAUNCH_BLOCKED, summarize } from './model.js'
 
 const STEPS = ['Audience', 'Emails', 'Schedule', 'Sending rules', 'Review']
@@ -64,7 +64,6 @@ export default function CampaignWizard({ state, update, base, id }) {
         <Button onClick={save}>Save draft</Button>
         <span title={LAUNCH_BLOCKED}><Button variant="primary" disabled>Launch</Button></span>
       </>}>
-      <EngineNotice>Launch stays off until the sending engine is connected. Drafts are kept in this browser.</EngineNotice>
 
       <Field label="Campaign name">
         <input value={c.name} onChange={(e) => set({ name: e.target.value })} className={inputClass} placeholder="Private lenders, grade A and B, December" />

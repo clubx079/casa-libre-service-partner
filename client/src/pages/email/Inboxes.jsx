@@ -4,7 +4,7 @@ import { Button, Empty, Field, Modal, Page, inputClass } from '../../ui.jsx'
 import { dateTime, num } from '../../format.js'
 import { RAMP, TARGET, isProtectedDomain } from './seed.js'
 import { newId, dropItem, patchItem } from './store.js'
-import { Choice, EngineNotice, InboxStatus, TableCard, WarmupStatus } from './shared.jsx'
+import { Choice, InboxStatus, TableCard, WarmupStatus } from './shared.jsx'
 import { cellClass, domainFromEmail, INBOX_STATUSES, isEmail, rampLabel, removeClass, rowClass, summarize, WARMUP_STATES } from './model.js'
 
 export default function Inboxes({ state, update }) {
@@ -35,7 +35,6 @@ export default function Inboxes({ state, update }) {
   return (
     <Page title="Inboxes" subtitle={`Google Workspace inboxes that send. Inboxes take turns; each follows the ramp up to ${rules.rampMax} a day.`}
       actions={<Button variant="primary" onClick={() => setEditing({})}><Plus size={15} aria-hidden /> Add inbox</Button>}>
-      <EngineNotice>Inboxes are listed and tracked here. Sent and bounce counts fill in once the sending engine is connected.</EngineNotice>
 
       <TableCard minWidth={1080}
         head={['Inbox', 'Domain', 'Provider', 'Status', 'Warm-up', ['Daily limit', true], ['Sent today', true], ['Bounces', true], 'Last checked', ['Actions', true]]}
