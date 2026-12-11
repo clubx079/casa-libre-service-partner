@@ -10,6 +10,7 @@ import { searchOsm } from './sources/osm.js';
 import { searchPlacesApi } from './sources/places.js';
 import { enrichPlace, leadScore } from './enrich/index.js';
 import { rootDomain } from './extract.js';
+import * as enrichModule from './lender/enrich.js';
 
 const ENRICH_TIMEOUT_MS = 120000;
 
@@ -271,6 +272,8 @@ const US_STATE = /^[A-Z]{2}$/;
 
 /** Validate + normalise a lender job request. Returns { error } or { value }. */
 export function lenderJobInput(body = {}) {
+  // Re-enrich known leads (src/lender/enrich.js): no states, no discovery; seeds come from the Lead Finder DB.
+  if (body.enrich != null && body.enrich !== false) return enrichJobInput(body);
   const name = String(body.name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
   if (!name) return { error: 'Give the run a short name (letters and numbers).' };
   const list = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim()).filter(Boolean);
@@ -293,17 +296,31 @@ export function lenderJobInput(body = {}) {
   return { value: { name, states, counties: list(body.counties), limit, from, onlyGold, timeBudgetMin, grokMode, skipKnown, grokDiscover, grokDiscoverDays, useGrokCandidates } };
 }
 
+/** Validate a re-enrich job (body.enrich = { grades, runs, missing, staleDays, limit }). */
+export function enrichJobInput(body = {}) {
+  const { enrichOptions } = enrichModule;
+  const raw = body.enrich === true ? {} : body.enrich;
+  const e = enrichOptions(raw && typeof raw === 'object' && raw.limit == null && body.limit != null ? { ...raw, limit: body.limit } : raw);
+  if (e.error) return { error: e.error };
+  const name = String(body.name || 'enrich').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'enrich';
+  const timeBudgetMin = Math.max(5, Math.min(24 * 60, Math.floor(Number(body.timeBudgetMin) || LENDER_DEFAULTS.timeBudgetMin)));
+  const grokMode = ['auto', 'manual', 'off'].includes(body.grokMode) ? body.grokMode : LENDER_DEFAULTS.grokMode;
+  return { value: { name, states: [], counties: [], limit: e.value.limit, from: null, onlyGold: false, timeBudgetMin, grokMode, skipKnown: false, grokDiscover: false, grokDiscoverDays: LENDER_DEFAULTS.grokDiscoverDays, useGrokCandidates: false, enrich: e.value } };
+}
+
 export async function createLenderJob({ workspaceUuid, createdBy, input }) {
   const { runDirFor, runsDir } = await import('./lender/export.js');
   // One folder per workspace, so two workspaces can use the same run name on the same day.
-  const runDir = path.join(runsDir(), workspaceUuid, path.basename(runDirFor(input.name)));
+  // Re-enrich runs get a time suffix: each one starts from the DB's current records (never resumes an old folder).
+  const folder = input.enrich ? `${input.name}-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}` : input.name;
+  const runDir = path.join(runsDir(), workspaceUuid, path.basename(runDirFor(folder)));
   const job = {
     id: crypto.randomUUID(),
     type: 'lender',
     workspaceUuid,
     createdBy: createdBy || null,
     category: `Lenders: ${input.name}`,
-    location: input.onlyGold ? 'gold set' : input.states.join(', '),
+    location: input.enrich ? `re-enrich ${input.enrich.grades.join('/')}${input.enrich.runs ? ` from ${input.enrich.runs}` : ''}` : input.onlyGold ? 'gold set' : input.states.join(', '),
     target: input.limit,
     options: input,
     runDir,
@@ -352,6 +369,23 @@ async function runLenderJob(job) {
     if (o.onlyGold) seedLenders = (await import('./lender/eval/run.js')).goldSeeds();
     const { leadDb } = await import('./lender/leadDb.js');
     const db = leadDb();
+    let baseline = null;
+    if (o.enrich) {
+      if (!db.configured) throw new Error('Re-enrich needs the Lead Finder DB (LEADFINDER_DB_URL / LEADFINDER_DB_SECRET_KEY).');
+      const { seedsFromRows } = enrichModule;
+      const rows = await db.enrichRows(job.workspaceUuid);
+      const picked = seedsFromRows(rows, o.enrich);
+      seedLenders = picked.seeds; baseline = picked.baseline;
+      const e = o.enrich;
+      log(`re-enrich: ${picked.seeds.length} of ${rows.length} leads picked (grades ${e.grades.join('/')}${e.runs ? `, runs ${e.runs}*` : ''}${e.missing.length ? `, missing ${e.missing.join('/')}` : ''}, not enriched in the last ${e.staleDays} days, limit ${e.limit})`);
+      if (!seedLenders.length) {
+        const stats = lenderStats(null, 'done', t0);
+        await jobsRepo.update(job.id, { status: 'completed', stats, finishedAt: new Date().toISOString() });
+        log('re-enrich: nothing to do');
+        emit({ type: 'status', status: 'completed' });
+        return;
+      }
+    }
     let excludeIds = null;
     if (o.skipKnown && !o.onlyGold && !o.from && db.configured) {
       try { excludeIds = await db.knownIds(job.workspaceUuid); log(`skipping ${excludeIds.size} lender ids/domains already in this workspace`); } catch (e) { log(`could not read known lenders: ${e.message}`); }
@@ -360,7 +394,7 @@ async function runLenderJob(job) {
     // run's discovery; optionally a new discovery job is sent now (its answers are for the next run).
     const disc = await import('./lender/grokDiscovery.js');
     let picked = [];
-    if (o.useGrokCandidates !== false && !o.onlyGold && !o.from) {
+    if (o.useGrokCandidates !== false && !o.onlyGold && !o.from && !o.enrich) {
       try {
         picked = await disc.pendingCandidates(job.workspaceUuid, { states: o.states, limit: 100, excludeIds });
         if (picked.length) log(`grok discovery: ${picked.length} pending candidate lenders join this run's discovery`);
@@ -386,6 +420,7 @@ async function runLenderJob(job) {
     const state = await runLenderPipeline({
       name: o.name, runDir: job.runDir, states: o.states, counties: o.counties, limit: o.limit, from: o.from || null,
       seedLenders, excludeIds, candidates: picked.length ? picked.map((p) => p.lender) : null,
+      enrich: Boolean(o.enrich), baseline,
       timeBudgetMs: (o.timeBudgetMin || LENDER_DEFAULTS.timeBudgetMin) * 60000,
       grok: { mode: o.grokMode || 'auto' },
       isCancelled: () => l.cancelled, log,

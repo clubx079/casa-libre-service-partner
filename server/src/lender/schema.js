@@ -9,6 +9,8 @@ export const BLOCK_REASONS = ['big_lender', 'bank', 'credit_union', 'broker', 'n
 // Kinds of activity evidence, strongest first (report §3.3): a dated funded deal, a recorded / published loan count
 // (activity.byRegion), a license status (e.g. California DRE threshold broker list), recent site activity.
 export const ACTIVITY_EVIDENCE = ['funded_deal', 'loan_count', 'license_status', 'site_recency'];
+// Hand research lists (hamza_manual_*, imports): a person they name is evidence, never an independent confirmation.
+export const MANUAL_SOURCE = /^(hamza_manual|manual|import)/i;
 export const EMAIL_STATUSES = ['verified', 'risky', 'catch_all', 'guess', 'invalid', 'unknown'];
 
 const isPlainObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);

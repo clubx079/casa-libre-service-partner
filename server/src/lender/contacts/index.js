@@ -1,8 +1,7 @@
 // Contacts stage: business emails/phones/WhatsApp, the owner's email (only a REAL address: published on a page we
 // can link to, or a mailbox the mail server confirmed on a non-catch-all domain) and phone, LinkedIn company/owner
 // pages and social profiles. Every layer tried is written to the research trail (lender.trace, see ../trace.js).
-import * as cheerio from 'cheerio';
-import { extractWhatsApp, isGenericEmail } from '../../extract.js';
+import { isGenericEmail } from '../../extract.js';
 import { cachedFetch } from '../people/cache.js';
 import { loadLenderSite, renderSitePage } from '../people/site.js';
 import { findSecPeople } from '../people/sec.js';
@@ -18,6 +17,7 @@ import { loadSitemapPages } from './sitemap.js';
 import { searchDomainEmails } from './websearch.js';
 import { findBiggerPocketsProfile } from './biggerpockets.js';
 import { verifyCandidates, smtpVerify, port25Open } from './verify.js';
+import { collectWhatsApp, normalizeWhatsApp, addWhatsApp } from './whatsapp.js';
 
 const STAGE = 'contacts';
 const FIELDS = ['owner_email', 'owner_phone', 'business_email', 'business_phone', 'company_linkedin', 'owner_linkedin', 'socials'];
@@ -46,6 +46,18 @@ export function traceContactsSkipped(lender, reason) {
     trace(lender, { stage: STAGE, field: 'business_phone', layer: SIG_LAYER, tool: TOOLS.fetch, result: 'found', detail: list(sig.map((p) => p.value)), url: sig[0].url });
     trace(lender, { stage: STAGE, field: 'business_phone', layer: 'Final answer', tool: TOOLS.rules, result: 'found', detail: list(lender.contacts.business.phones.map((p) => `${p.value} (${p.source})`)), url: lender.contacts.business.phones[0].url });
   }
+  const wa = signalsSiteWhatsApp(lender);
+  if (wa.length) {
+    lender.contacts = lender.contacts || {};
+    lender.contacts.business = lender.contacts.business || { emails: [], phones: [], whatsapp: [] };
+    const list = lender.contacts.business.whatsapp = normalizeWhatsApp(lender.contacts.business.whatsapp, lender.website || null);
+    for (const w of wa) addWhatsApp(list, w);
+  }
+}
+
+/** WhatsApp numbers the signals stage saw on the lender's own pages (lender.signals.site.whatsapp). Exported for tests. */
+export function signalsSiteWhatsApp(lender) {
+  return (lender?.signals?.site?.whatsapp || []).filter((w) => w?.e164).map((w) => ({ value: w.value || w.e164, e164: w.e164, source: 'website', url: w.url || lender.website || null, how: `signals ${w.how || 'site'}` }));
 }
 
 const SIG_LAYER = 'Signals stage site check (home, contact, apply, rendered home)';
@@ -191,7 +203,16 @@ export async function findContacts(lender, opts = {}) {
   const mainLines = new Set([...biz.phones.map((p) => p.e164), gbpPhone?.e164].filter(Boolean));
   if (aaplPhone) addPhone(biz.phones, { ...aaplPhone, source: 'aapl', url: aapl.url });
   t('business_phone', 'AAPL member directory', TOOLS.fetch, aaplPhone ? 'found' : opts.skipAapl ? 'skipped' : 'none', aaplPhone ? aaplPhone.value : opts.skipAapl ? 'disabled for this run' : aapl ? 'listing has no phone' : 'no AAPL listing for this lender', aapl?.url || null);
-  for (const page of pages) for (const w of extractWhatsApp(cheerio.load(page.html))) if (!biz.whatsapp.includes(w)) biz.whatsapp.push(w);
+  // WhatsApp: links and "WhatsApp: +1 ..." text on the site (and the sitemap pages), each with its page. A number in
+  // the owner's own card is the owner's; the rest are the company's.
+  biz.whatsapp = normalizeWhatsApp(biz.whatsapp, lender.website || null);
+  const wa = collectWhatsApp([...pages, ...(extra.pages || [])], { dm, people });
+  const waSig = signalsSiteWhatsApp(lender).filter((w) => w.e164 !== wa.owner?.e164);
+  const waNew = [...wa.business, ...waSig].filter((w) => addWhatsApp(biz.whatsapp, w));
+  if (pages.length || waSig.length) {
+    t('business_phone', 'WhatsApp links / numbers on the lender site', TOOLS.fetch, waNew.length || wa.business.length || waSig.length ? 'found' : 'none',
+      wa.business.length || waSig.length ? `WhatsApp ${list([...wa.business, ...waSig].map((w) => w.value))}` : 'no WhatsApp link or number on the pages read', (wa.business[0] || waSig[0])?.url || siteUrl);
+  }
   if (biz.phones.length) {
     // Confirmed = the same number published by two independent sources (site + Google profile, filing, ...).
     const seenBy = (e164) => new Set(biz.phones.filter((p) => p.e164 === e164).map((p) => p.source)).size + (gbpPhone?.e164 === e164 && biz.phones.some((p) => p.e164 === e164 && p.source !== 'google_profile') ? 1 : 0);
@@ -406,6 +427,16 @@ export async function findContacts(lender, opts = {}) {
     const apFound = phone?.source === 'aapl_listing';
     t('owner_phone', 'AAPL member directory', TOOLS.fetch, apFound ? 'found' : aaplPhone ? (phone ? 'skipped' : 'rejected') : 'none',
       apFound ? `${phone.value} on ${dm.name}'s member listing` : aaplPhone ? (phone ? 'owner phone already found' : aapl.member && !sameFullName(aapl.member, dm.name) ? `listing belongs to ${aapl.member}` : 'listing number is the main or toll-free line') : 'no AAPL listing phone', aapl?.url || null);
+    // A WhatsApp number in the owner's own card on the lender site is the owner's direct (mobile) line.
+    const prevWa = lender.contacts.owner.whatsapp;
+    const keepWa = prevWa?.e164 && prevWa.url && (!prevWa.who || sameFullName(prevWa.who, dm.name)) && (!/^grok/.test(prevWa.source || '') || grokSamePerson);
+    lender.contacts.owner.whatsapp = wa.owner || (keepWa ? prevWa : null);
+    const ow = lender.contacts.owner.whatsapp;
+    t('owner_phone', 'WhatsApp link in the owner\'s card on the lender site', TOOLS.fetch, wa.owner ? 'found' : ow ? 'found' : pages.length ? 'none' : 'skipped',
+      wa.owner ? `WhatsApp ${wa.owner.value} next to ${dm.name}` : ow ? `WhatsApp ${ow.value} kept from an earlier check (${ow.source})` : pages.length ? `no WhatsApp number next to ${dm.name}` : 'website not loaded', ow?.url || null);
+    if (!phone && wa.owner && notMain(toPhone(wa.owner.e164))) {
+      phone = { ...toPhone(wa.owner.e164), type: 'mobile', source: 'website-whatsapp', url: wa.owner.url, confidence: 'confirmed' };
+    }
     const prev = lender.contacts.owner.phone;
     if (!phone && prev && /^grok/.test(prev.source || '') && grokSamePerson) { phone = prev; t('owner_phone', 'Grok bot (published page)', TOOLS.grok, 'found', `${prev.value} kept from an earlier Grok check`, prev.url); }
     lender.contacts.owner.phone = phone ? { value: phone.value, e164: phone.e164, type: phone.type, source: phone.source, url: phone.url, confidence: phone.confidence || 'likely' } : null;

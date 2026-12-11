@@ -11,6 +11,31 @@ import { LIST_COLUMNS, validStatus } from './leadView.js';
 import { mergeMissing } from './importCsv.js';
 import { pickBatch, nextBatchId, availableByTimezone, BATCH_GRADES, BATCH_SIZE } from './reps.js';
 import { carryGrokActivity, mergeGrokActivity } from './grokActivity.js';
+import { mergeEnriched, recordEnrichment, enrichCoverage } from './enrich.js';
+
+// Columns a re-enrich reads (summary columns as a fallback + the whole record: the gateway can't select inside jsonb).
+const ENRICH_COLUMNS = 'id,run_name,job_id,rank,company,domain,website,grade,points,type,blocked,owner_name,owner_title,owner_confirmed,owner_email,owner_email_status,owner_phone,owner_linkedin,phone,email,city,state,lends_in,why_fit,data';
+
+/**
+ * Re-enrich sync (pure): merge each lender of an enrich run over the stored record (enrich.js mergeEnriched: nothing
+ * known is lost), record the bookkeeping (data.enrichment) and keep the row's own run name, job and rank, so a lead
+ * imported by hand still counts as imported. Mutates `lenders`; returns { meta: Map(id -> { run_name, job_id, rank }), added: Map(id -> []) }.
+ */
+export function applyEnrichSync(lenders, storedRows, { runName, now = new Date().toISOString() } = {}) {
+  const byId = new Map((storedRows || []).map((r) => [r.id, r]));
+  const meta = new Map(); const added = new Map();
+  for (let i = 0; i < (lenders || []).length; i++) {
+    const row = byId.get(lenders[i]?.id);
+    if (!row) continue;
+    const old = row.data && typeof row.data === 'object' && (row.data.id || row.data.company) ? row.data : null;
+    const { merged, added: add } = mergeEnriched(old, lenders[i]);
+    recordEnrichment(merged, { runName, added: add, now }, old?.enrichment || null);
+    lenders[i] = merged;
+    meta.set(merged.id, { run_name: row.run_name ?? null, job_id: row.job_id ?? null, rank: row.rank ?? null });
+    added.set(merged.id, add);
+  }
+  return { meta, added };
+}
 
 export function leadDbSettings(env = process.env) {
   const url = (env.LEADFINDER_DB_URL || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/, '');
@@ -149,10 +174,19 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
 
     /** Copy a run directory into the DB for one workspace (imported hand research on those leads is kept). */
     async syncRun({ runDir, workspaceUuid, jobId = null }) {
-      const state = loadState(runDir);
+      let state = loadState(runDir);
       if (!state) throw new LeadDbError(`no state.json in ${runDir}`, 404);
       await this.keepImports(workspaceUuid, state.lenders || []);
-      const out = runToRows(state, { workspaceUuid, jobId, runName: path.basename(runDir) });
+      const runName = path.basename(runDir);
+      // Re-enrich runs: merged over what the DB already holds for these leads (never erases), bookkeeping recorded.
+      let meta = null;
+      if (state.opts?.enrich) {
+        const stored = await this.rowsWithData(workspaceUuid, (state.lenders || []).map((l) => l?.id).filter(Boolean));
+        state = { ...state, lenders: [...(state.lenders || [])] };
+        ({ meta } = applyEnrichSync(state.lenders, stored, { runName }));
+      }
+      const out = runToRows(state, { workspaceUuid, jobId, runName });
+      if (meta) for (const r of out.rows) { const m = meta.get(r.id); if (m) Object.assign(r, { run_name: m.run_name || r.run_name, job_id: m.job_id ?? r.job_id, rank: m.rank ?? r.rank }); }
       // Grok discovery activity is written to the DB rows only: keep it when the run is synced again.
       try { await this.keepGrokActivity(workspaceUuid, out.rows); } catch { /* best effort; the sync itself matters more */ }
       return this.upsert(out);
@@ -310,6 +344,32 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
       }
       const order = new Map(ids.map((id, i) => [id, i]));
       return out.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    },
+
+    /** Stored rows (summary columns + data) for these ids. */
+    async rowsWithData(workspaceUuid, ids) {
+      const out = [];
+      for (let i = 0; i < ids.length; i += 100) {
+        const part = ids.slice(i, i + 100).map(quoted).join(',');
+        out.push(...((await call(`lender_leads?select=${ENRICH_COLUMNS}&${ws(workspaceUuid)}&id=in.(${q(part)})`)) || []));
+      }
+      return out;
+    },
+
+    /** Not-blocked leads of a workspace with their whole record (re-enrich candidates, coverage). */
+    async enrichRows(workspaceUuid) {
+      const out = [];
+      for (let off = 0; ; off += 200) {
+        const rows = (await call(`lender_leads?select=${ENRICH_COLUMNS}&${ws(workspaceUuid)}&blocked=is.null&order=id.asc&limit=200&offset=${off}`)) || [];
+        out.push(...rows);
+        if (rows.length < 200) break;
+      }
+      return out;
+    },
+
+    /** Owner-contact coverage of the workspace (read only). */
+    async coverage(workspaceUuid) {
+      return enrichCoverage(await this.enrichRows(workspaceUuid));
     },
 
     /** Lender ids already in this workspace (to skip them in a new run). */

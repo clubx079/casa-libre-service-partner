@@ -44,6 +44,8 @@ export const ITEM_FIELDS = {
   ownerEmailSourceUrl: 'that page',
   ownerPhone: 'direct phone ONLY if printed on a public page',
   ownerPhoneSourceUrl: 'that page',
+  ownerWhatsapp: 'owner WhatsApp number ONLY if printed on a public page (wa.me link or "WhatsApp: +1 ...")',
+  ownerWhatsappSourceUrl: 'that page',
   companyLinkedinUrl: 'https://www.linkedin.com/company/...',
   companyLinkedinSourceUrl: 'where you saw it',
   xUrl: 'company X',
@@ -68,7 +70,7 @@ export const ITEM_TEMPLATE = {
   ref: '', company: null, decisionMakerName: null, decisionMakerTitle: null, decisionMakerAgrees: null,
   decisionMakerSourceUrl: null, decisionMakerSourceUrls: [], ownerLinkedinUrl: null, ownerLinkedinSourceUrl: null,
   ownerXUrl: null, ownerInstagramUrl: null, ownerEmail: null, ownerEmailSourceUrl: null, ownerPhone: null, ownerPhoneSourceUrl: null,
-  companyLinkedinUrl: null, companyLinkedinSourceUrl: null, xUrl: null, instagramUrl: null, facebookUrl: null,
+  ownerWhatsapp: null, ownerWhatsappSourceUrl: null, companyLinkedinUrl: null, companyLinkedinSourceUrl: null, xUrl: null, instagramUrl: null, facebookUrl: null,
   googleAdsRunning: null, googleAdsEvidence: null, googleAdsSourceUrl: null,
   metaAdsRunning: null, metaAdsCount: null, metaAdsEvidence: null, metaAdsSourceUrl: null,
   trafficMonthlyVisits: [], trafficSource: null, trafficSourceUrl: null, news: [], notes: null,
@@ -107,6 +109,15 @@ function lenderLine(l, i) {
   if (dm?.name) s += ` | we think the decision maker is ${dm.name}${dm.title ? `, ${dm.title}` : ''}${dm.confirmed ? '' : ' (please confirm)'}`;
   else s += ' | decision maker unknown (please find)';
   if (l.linkedin?.owner?.url) s += ` | owner LinkedIn we have: ${l.linkedin.owner.url} (check it is the same person)`;
+  // What we still lack for the owner, so the check spends its time there.
+  const o = l.contacts?.owner || {};
+  const need = [
+    !(o.email?.status === 'verified' || (/^(published|grok_published)/.test(o.email?.source || '') && o.email?.url)) && 'owner email',
+    !o.phone && 'owner direct phone',
+    !o.whatsapp && 'owner WhatsApp',
+    !l.linkedin?.owner?.url && 'owner LinkedIn',
+  ].filter(Boolean);
+  if (dm?.name && need.length) s += ` | still missing: ${need.join(', ')}`;
   return s;
 }
 
@@ -123,7 +134,7 @@ export function taskText(lenders) {
     `Second and third check of ${lenders.length} small US private / hard-money / DSCR lenders. For EACH lender, from public pages:`,
     '1. Owner: confirm or correct the owner / founder / CEO / president / managing member (full name, exact title). Give up to 3 source URLs on DIFFERENT sites (state business register, press, LinkedIn search result, their own site).',
     '2. The owner\'s LinkedIn /in/ URL, X and Instagram; the company\'s LinkedIn /company/ URL, X, Instagram, Facebook. Only URLs you actually saw; do not sign in.',
-    '3. Owner email and direct phone ONLY if printed on a public page; give that page. Never guess or build an address.',
+    '3. Owner email, direct phone and WhatsApp number ONLY if printed on a public page (their site, a directory profile, a press release); give that page. Never guess or build an address or number.',
     '4. Google Ads now: open https://adstransparency.google.com/?region=US&domain=<domain> and search the brand.',
     '4b. Meta (Facebook/Instagram) ads now: open https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&q=<company name> and report only what you saw for THIS company (same name / page as the lender): metaAdsRunning, metaAdsCount, metaAdsEvidence, metaAdsSourceUrl. Null if the page did not load or you are unsure; never guess.',
     '5. Website traffic: a PUBLISHED estimate of monthly visits for the last 3 months (Similarweb, Semrush, ...) with its URL. Never invent numbers; null if none.',
@@ -220,6 +231,11 @@ const sameUrl = (a, b) => {
 };
 const SOCIAL_HOSTS = { x: /(^|\.)(x|twitter)\.com$/i, instagram: /(^|\.)instagram\.com$/i, facebook: /(^|\.)facebook\.com$/i };
 const str = (v) => (v == null ? null : String(v).trim() || null);
+// '+1 (305) 555-1212' / '13055551212' / 'wa.me/13055551212' -> '+13055551212' (US numbers only).
+const usE164 = (v) => {
+  const d = String(v || '').replace(/^.*wa\.me\//i, '').replace(/\D/g, '');
+  return d.length === 10 ? `+1${d}` : d.length === 11 && d.startsWith('1') ? `+${d}` : null;
+};
 const bool = (v) => (v === true || v === 'true' ? true : v === false || v === 'false' ? false : null);
 
 /**
@@ -442,6 +458,20 @@ export function applyGrokItem(lender, item, { runId = null, now = new Date().toI
     const cur = lender.contacts.owner.phone;
     if (!cur && e164) { lender.contacts.owner.phone = { value: phone, e164, type: null, source: 'grok_published', url: phoneUrl, confidence: 'likely' }; applied.push('contacts.owner.phone'); } else if (cur && e164 && cur.e164 !== e164) conflict(`owner phone: we have ${cur.value}, Grok found ${phone} at ${phoneUrl}`);
   }
+  // Owner WhatsApp: only a number Grok saw printed (with that page), for the decision maker Grok agrees on.
+  const wa = str(item.ownerWhatsapp);
+  const waUrl = httpUrl(item.ownerWhatsappSourceUrl);
+  if (wa) {
+    const e164 = usE164(wa);
+    if (!waUrl) note(`owner WhatsApp ${wa} given without a source page (ignored)`);
+    else if (!e164) note(`owner WhatsApp ${wa} is not a valid number (ignored)`);
+    else if (!ownerOk) note(`owner WhatsApp ${wa} not used (no matching decision maker)`);
+    else {
+      sources.add(waUrl);
+      const cur = lender.contacts.owner.whatsapp;
+      if (!cur) { lender.contacts.owner.whatsapp = { value: wa, e164, source: 'grok_published', url: waUrl, who: dm.name }; applied.push('contacts.owner.whatsapp'); } else if (cur.e164 !== e164) conflict(`owner WhatsApp: we have ${cur.value}, Grok found ${wa} at ${waUrl}`);
+    }
+  }
 
   // 6. Google Ads (builder B's own check wins; Grok fills the unknown)
   const ads = bool(item.googleAdsRunning);
@@ -499,12 +529,12 @@ export function applyGrokItem(lender, item, { runId = null, now = new Date().toI
 
 const GROK_FIELD_OF = [
   [/^decisionMaker/, 'owner'], [/^linkedin\.owner/, 'owner_linkedin'], [/^linkedin\.company/, 'company_linkedin'],
-  [/^(socials|ownerSocials)\./, 'socials'], [/^contacts\.owner\.email/, 'owner_email'], [/^contacts\.owner\.phone/, 'owner_phone'],
+  [/^(socials|ownerSocials)\./, 'socials'], [/^contacts\.owner\.email/, 'owner_email'], [/^contacts\.owner\.(phone|whatsapp)/, 'owner_phone'],
   [/^signals\.googleAds/, 'google_ads'], [/^signals\.traffic/, 'traffic'], [/^signals\.metaAds/, 'marketing'],
 ];
 const GROK_CONFLICT_OF = [
   [/^(decision maker|Grok says .* is not the decision maker)/i, 'owner'], [/^owner LinkedIn/i, 'owner_linkedin'], [/^company LinkedIn/i, 'company_linkedin'],
-  [/^owner email/i, 'owner_email'], [/^owner phone/i, 'owner_phone'], [/^Google Ads/i, 'google_ads'], [/^(owner )?(instagram|facebook|x|youtube|tiktok)/i, 'socials'],
+  [/^owner email/i, 'owner_email'], [/^owner (phone|WhatsApp)/i, 'owner_phone'], [/^Google Ads/i, 'google_ads'], [/^(owner )?(instagram|facebook|x|youtube|tiktok)/i, 'socials'],
 ];
 const firstUrl = (s) => (String(s).match(/https?:\/\/\S+/) || [null])[0];
 

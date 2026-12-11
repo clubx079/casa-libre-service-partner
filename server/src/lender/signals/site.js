@@ -5,6 +5,7 @@ import * as cheerio from 'cheerio';
 import { renderPage } from '../../browser.js';
 import { pageText } from '../../extract.js';
 import { pagePhones } from '../contacts/phones.js';
+import { collectWhatsApp } from '../contacts/whatsapp.js';
 import { parseRobots, robotsAllows } from '../sources/fetch.js';
 import { fetchText, cached, net } from './cache.js';
 import { SLOW_SECONDS } from '../pitch.js';
@@ -194,6 +195,8 @@ export function analyzeSite({ pages = [], tried = [] } = {}, { now = new Date() 
     // Same rules as the contacts stage: tel links, schema.org, text; no fax / agency / hotline numbers.
     for (const ph of pagePhones({ html: p.html, url: p.url })) if (!phones.some((x) => x.e164 === ph.e164)) phones.push({ e164: ph.e164, display: ph.value, type: ph.type, source: ph.how, url: p.url });
   }
+  // WhatsApp links / "WhatsApp: +1 ..." text on the same pages (each with the page it was seen on).
+  const whatsapp = collectWhatsApp(ok).business.map(({ value, e164, url, how }) => ({ value, e164, url, how }));
   const homeText = pageText(home.html);
   const $h = cheerio.load(home.html);
   const viewport = $h('meta[name="viewport"]').attr('content') || '';
@@ -234,6 +237,7 @@ export function analyzeSite({ pages = [], tried = [] } = {}, { now = new Date() 
     loadSeconds,
     issues: [...new Set(issues)],
     phones,
+    whatsapp,
     url: home.url,
     pagesChecked: ok.map((p) => p.url),
     scale: lenderScale(ok.map((p) => pageText(p.html)).join('\n')),

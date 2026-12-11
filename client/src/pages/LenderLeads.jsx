@@ -235,7 +235,8 @@ function LeadDetail({ api, id, onSaved }) {
           ['Owner phone', op ? <span key="op">{op.e164 || op.value} {op.confidence && <Badge tone={op.confidence === 'confirmed' ? 'ok' : 'warn'}>{op.confidence}</Badge>} <span className="text-muted">{nice(op.source)}</span> {op.url && <A href={op.url}>[link]</A>}</span> : null],
           ['Business phones', (c.business?.phones || []).length ? <div key="bp">{c.business.phones.map((p, i) => <div key={i}>{p.value}{p.type === 'mobile' ? <span className="text-muted"> (cell, labelled on the page)</span> : p.type === 'toll_free' ? <span className="text-muted"> (toll-free)</span> : null} <A href={p.url}>[link]</A></div>)}</div> : null],
           ['Business emails', (c.business?.emails || []).length ? <div key="be">{c.business.emails.map((e, i) => <div key={i}>{e.value} <Badge tone={EMAIL_TONE[e.status] || 'neutral'}>{nice(e.status || 'seen')}</Badge> <A href={e.url}>[link]</A></div>)}</div> : null],
-          ['WhatsApp', (c.business?.whatsapp || []).map((w) => (typeof w === 'string' ? w : w.value || w.e164)).join(', ')],
+          ['Owner WhatsApp', c.owner?.whatsapp ? <span key="ow">{c.owner.whatsapp.e164 || c.owner.whatsapp.value} <span className="text-muted">{nice(c.owner.whatsapp.source)}</span> {c.owner.whatsapp.url && <A href={c.owner.whatsapp.url}>[link]</A>}</span> : null],
+          ['WhatsApp', (c.business?.whatsapp || []).length ? <div key="wa">{c.business.whatsapp.map((w, i) => (typeof w === 'string' ? <div key={i}>{w}</div> : <div key={i}>{w.e164 || w.value}{w.who ? <span className="text-muted"> ({w.who})</span> : null} {w.url && <A href={w.url}>[link]</A>}</div>))}</div> : null],
           ['Company LinkedIn', l.linkedin?.company ? <A key="cl" href={l.linkedin.company.url} /> : null],
           ['Socials', Object.entries(l.socials || {}).filter(([, v]) => v).length ? <div key="so">{Object.entries(l.socials).filter(([, v]) => v).map(([k, v]) => <div key={k}>{k}: <A href={v} /></div>)}</div> : null],
         ]} />
@@ -243,6 +244,7 @@ function LeadDetail({ api, id, onSaved }) {
 
       <Section title="Research completeness">
         <KV rows={[
+          ['Re-enriched', l.enrichment?.runs ? <div key="en"><span>{l.enrichment.runs} time{l.enrichment.runs === 1 ? '' : 's'}, last {dateTime(l.enrichment.enrichedAt)}</span>{(l.enrichment.history || []).slice(-5).reverse().map((h, i) => <div key={i} className="text-[12px] text-muted">{dateTime(h.at)}: {(h.added || []).length ? `added ${h.added.join(', ')}` : 'nothing new found'}</div>)}</div> : null],
           ['Score', rs.score != null ? <span key="rs"><b>{rs.score}%</b>{(rs.families || []).length ? <span className="text-muted"> - owner confirmed by: {rs.families.join(', ')}</span> : null}</span> : null],
           ['Still missing', (rs.missing || []).join('; ')],
         ]} />

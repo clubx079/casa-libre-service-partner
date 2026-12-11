@@ -75,6 +75,15 @@ describe('lender leads API', () => {
     expect(r.body.saved.sales_updated_by).toMatch(/@leadgen\.workspace$/);
   });
 
+  it('serves owner-contact coverage per workspace (read only)', async () => {
+    withDb();
+    const r = await get('Alpha', '/lender/enrich/coverage');
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ configured: true, total: 1, ownerName: 0, whatsapp: 0, enriched: 0 });
+    vi.stubEnv('LEADFINDER_DB_URL', '');
+    expect((await get('Alpha', '/lender/enrich/coverage')).body).toEqual({ configured: false });
+  });
+
   it('exports CSV for the selected ids and for the whole workspace', async () => {
     withDb();
     const r = await request(app).post(`/api/workspaces/${ws.Alpha.uuid}/lender/leads/export`).set({ authorization: `Bearer ${ws.Alpha.token}` }).send({ ids: ['tusker.com'] });

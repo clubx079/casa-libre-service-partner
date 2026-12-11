@@ -97,6 +97,19 @@ export function bestBusinessPhone(l) {
 }
 
 const phoneText = (p) => (p ? p.e164 || p.value : null);
+
+/** Owner WhatsApp first, then the business numbers (old records hold plain strings). [{ value, e164, url }] */
+export function whatsappNumbers(l) {
+  const out = [];
+  const add = (w, owner) => {
+    const v = typeof w === 'string' ? { value: w, e164: w, url: null } : w;
+    const key = v?.e164 || v?.value;
+    if (key && !out.some((x) => (x.e164 || x.value) === key)) out.push({ ...v, owner });
+  };
+  add(l?.contacts?.owner?.whatsapp, true);
+  for (const w of l?.contacts?.business?.whatsapp || []) add(w, false);
+  return out;
+}
 const srcUrls = (list) => (list || []).map((s) => s?.url).filter(Boolean).join(' | ');
 const yn = (v) => (v === true ? 'yes' : v === false ? 'no' : '');
 
@@ -188,7 +201,10 @@ export const CSV_COLUMNS = [
   ['All Business Emails', (l) => (l.contacts?.business?.emails || []).map((e) => `${e.value} [${e.status || 'unknown'}]`).join('; ')],
   ['Business Phone', (l) => phoneText(bestBusinessPhone(l))],
   ['All Business Phones', (l) => (l.contacts?.business?.phones || []).map((p) => phoneText(p)).filter(Boolean).join('; ')],
-  ['WhatsApp', (l) => (l.contacts?.business?.whatsapp || []).map((w) => (typeof w === 'string' ? w : w?.value || w?.e164)).filter(Boolean).join('; ')],
+  // WhatsApp: the owner's (tied to them on a cited page) first, then the company's; each seen on a page we can link.
+  ['WhatsApp', (l) => whatsappNumbers(l).map((w) => w.e164 || w.value).join('; ')],
+  ['Owner WhatsApp', (l) => { const w = l.contacts?.owner?.whatsapp; return w ? w.e164 || w.value : null; }],
+  ['WhatsApp Source', (l) => [...new Set(whatsappNumbers(l).map((w) => w.url).filter(Boolean))].join(' | ')],
   ['Contact Sources', (l) => [...new Set([...(l.contacts?.business?.emails || []), ...(l.contacts?.business?.phones || [])].map((x) => x.url).filter(Boolean))].join(' | ')],
   ['Owner LinkedIn', (l) => l.linkedin?.owner?.url],
   ['Owner LinkedIn Confidence', (l) => l.linkedin?.owner?.confidence],
@@ -283,6 +299,8 @@ export const COVERAGE_FIELDS = [
   ['Owner email (real: published or verified)', (l) => Boolean(realOwnerEmail(l))],
   ['Owner email verified', (l) => l.contacts?.owner?.email?.status === 'verified'],
   ['Owner phone', (l) => Boolean(l.contacts?.owner?.phone)],
+  ['Owner WhatsApp', (l) => Boolean(l.contacts?.owner?.whatsapp)],
+  ['Any WhatsApp', (l) => whatsappNumbers(l).length > 0],
   ['Business phone', (l) => (l.contacts?.business?.phones || []).length > 0],
   ['Business email', (l) => Boolean(bestBusinessEmail(l))],
   ['Dialer phone (owner or business)', (l) => Boolean(dialerFields(l).phone)],

@@ -70,6 +70,7 @@ export function workspaceApi(uuid, token) {
     lenderGrokImport: (id, answer) => r(`/lender/jobs/${id}/grok-import`, { method: 'POST', body: { answer } }),
     lenderFileUrl: (id, file) => `/api${base}/lender/jobs/${id}/${file}?token=${encodeURIComponent(token)}`,
     lenderSync: (id) => r(`/lender/jobs/${id}/sync`, { method: 'POST' }),
+    enrichCoverage: () => r('/lender/enrich/coverage'),
     // Grok discovery ("find new lenders" jobs for the Grok bot)
     grokDiscovery: () => r('/lender/grok-discovery'),
     startGrokDiscovery: (body) => r('/lender/grok-discovery', { method: 'POST', body }),

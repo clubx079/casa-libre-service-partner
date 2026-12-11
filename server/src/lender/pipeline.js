@@ -64,6 +64,8 @@ function newState({ name, runDir, opts }) {
  *  stages: subset of PIPELINE_STAGES to run (default all); from: re-run this stage and everything after it
  *  seedLenders: records to start from instead of discovery (--only-gold)
  *  candidates: extra lender records added to discovery (Grok discovery candidates; see grokDiscovery.js)
+ *  enrich: seeds are leads we already have (enrich.js): their stage stamps are kept (cleared ones re-run), and
+ *    baseline (Map id -> stored record) is merged back after the contacts stage so nothing known is lost
  *  concurrency: number or { stage: n }; lenderTimeoutMs: number or { stage: ms }
  *  timeBudgetMs: stop starting new work after this; signal (AbortSignal) / isCancelled(): cancellation
  *  stageOpts: { discover: {...}, qualify: { llm:false }, ... } passed to the stage functions
@@ -76,6 +78,7 @@ export async function runLenderPipeline(opts = {}) {
     name, states = [], counties = [], limit = 60, stages = null, from = null, seedLenders = null, candidates = null,
     timeBudgetMs = null, signal = null, isCancelled = () => false, stageOpts = {}, grok = {},
     modules = {}, log = () => {}, onLender = () => {}, onStage = () => {}, excludeIds = null,
+    enrich = false, baseline = null,
   } = opts;
   if (!name) throw new Error('run name required');
   if (from && !PIPELINE_STAGES.includes(from)) throw new Error(`unknown stage "${from}" (one of ${PIPELINE_STAGES.join(', ')})`);
@@ -84,7 +87,7 @@ export async function runLenderPipeline(opts = {}) {
   const t0 = Date.now();
 
   let state = loadState(runDir);
-  const runOpts = { states, counties, limit, onlyGold: Boolean(seedLenders) };
+  const runOpts = { states, counties, limit, onlyGold: Boolean(seedLenders) && !enrich, ...(enrich ? { enrich: true } : {}) };
   if (state) {
     log(`Resuming run ${runDir} (${state.lenders.length} lenders; done: ${Object.keys(state.done || {}).join(', ') || 'nothing'})`);
     state.status = 'running'; state.stopReason = null; state.runDir = runDir;
@@ -160,10 +163,16 @@ export async function runLenderPipeline(opts = {}) {
 
       if (stage === 'discover') {
         if (seedLenders?.length) {
-          const seeded = seedLenders.map((s) => newLender({ ...s, stages: { discover: new Date().toISOString() } }));
-          state.lenders = dedupe([...state.lenders, ...seeded]);
+          const now = new Date().toISOString();
+          // Re-enrich seeds keep their stamps (enrich.js cleared the stages to run again); other seeds start fresh.
+          const seeded = seedLenders.map((s) => newLender({ ...s, stages: enrich ? { ...(s.stages || {}), discover: s.stages?.discover || now } : { discover: now } }));
+          if (enrich) {
+            // A resumed enrich run: the stored record replaces the old copy (it is newer), it is not merged into it.
+            const ids = new Set(seeded.map((l) => l.id));
+            state.lenders = [...state.lenders.filter((l) => !ids.has(l.id)), ...seeded];
+          } else state.lenders = dedupe([...state.lenders, ...seeded]);
           result.stats = { in: seedLenders.length, ran: seeded.length, errors: 0, skipped: 0, ms: 0, seeded: true };
-          log(`discover: ${seeded.length} seed lenders (no discovery)`);
+          log(enrich ? `discover: ${seeded.length} known leads to enrich again (no discovery)` : `discover: ${seeded.length} seed lenders (no discovery)`);
         } else if (!fns.discoverLenders) {
           log('discover: module not available; nothing to do');
           result.complete = false;
@@ -224,6 +233,19 @@ export async function runLenderPipeline(opts = {}) {
               for (const field of ['owner', 'owner_linkedin']) tr(l, { stage, field, layer: 'Owner search', tool: TL.rules, result: 'skipped', detail: `not searched: lender already graded C (${(l.score?.caps || []).join('; ')})` });
             }
           }
+        }
+        if (stage === 'contacts' && baseline?.size) {
+          // Re-enrich: what we knew before stays unless this run proved it wrong (see enrich.js mergeEnriched).
+          const { mergeEnriched } = await import('./enrich.js');
+          let kept = 0;
+          state.lenders = state.lenders.map((l) => {
+            const old = baseline.get(l.id);
+            if (!old) return l;
+            const { merged } = mergeEnriched(old, l);
+            kept += 1;
+            return merged;
+          });
+          log(`contacts: merged ${kept} re-enriched leads with what we already knew (nothing known is dropped)`);
         }
       } else if (stage === 'rescore') {
         const fn = fns.scoreLender;

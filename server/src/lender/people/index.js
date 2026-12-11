@@ -17,6 +17,7 @@ import { findMentions } from './mentions.js';
 import { lenderLocation } from './location.js';
 import { cleanPersonName, companyVariants, isPersonName, leadershipRoleCount, leadershipTitle, sameFullName, splitFirstLast, tidyTitle } from './names.js';
 import { trace, clearTrace, TOOLS } from '../trace.js';
+import { MANUAL_SOURCE } from '../schema.js';
 
 // Source name -> independence family (kept in line with lender/schema.js sourceFamily()).
 export function familyOf(source) {
@@ -28,8 +29,13 @@ export function familyOf(source) {
   if (/^nmls/.test(s)) return 'nmls';
   if (/^grok/.test(s)) return 'grok';
   if (/^aapl/.test(s)) return 'aapl';
+  // Hand research lists (hamza_manual_*, imports): mostly read from the same pages we read, so they name a person
+  // but never count as an independent confirmation.
+  if (MANUAL_SOURCE.test(s)) return 'manual';
   return s || 'unknown';
 }
+/** Families that count towards "confirmed" (2+ needed): every family but hand research. */
+export const confirmingFamilies = (fams) => [...fams].filter((f) => f !== 'manual');
 const LEGAL_FAMILIES = new Set(['register', 'sec', 'nmls']);
 const NAME_PREF = ['website', 'search', 'grok', 'nmls', 'sec', 'register'];
 
@@ -126,7 +132,7 @@ export function chooseDecisionMaker(lender) {
   // Search-only people (a LinkedIn result for "Capital Funding") may work at a namesake company, so anyone
   // the lender's own site, a register or a filing names outranks them, whatever the title.
   const leaders = views.filter((v) => v.best).map((v) => ({
-    ...v, confirmed: v.fams.size >= 2, searchOnly: [...v.fams].every((f) => f === 'search'),
+    ...v, confirmed: confirmingFamilies(v.fams).length >= 2, searchOnly: [...v.fams].every((f) => f === 'search'),
   }));
   leaders.sort((a, b) => (b.confirmed - a.confirmed) || (a.searchOnly - b.searchOnly) || (b.fams.size - a.fams.size)
     || (b.best.rank - a.best.rank) || (leadershipRoleCount(b.best.title) - leadershipRoleCount(a.best.title)));

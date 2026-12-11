@@ -451,6 +451,12 @@ export function createApp() {
     } catch (e) { dbError(res, e); }
   };
   ws.get('/lender/leads.csv', wrap((req, res) => sendLeadsCsv(req, res, null)));
+  // Owner-contact coverage of the workspace (read only), shown next to the "Re-enrich existing leads" control.
+  ws.get('/lender/enrich/coverage', wrap(async (req, res) => {
+    const db = await leadsDb();
+    if (!db.configured) return res.json({ configured: false });
+    try { res.json({ configured: true, ...(await db.coverage(req.workspace.uuid)) }); } catch (e) { dbError(res, e); }
+  }));
   ws.post('/lender/leads/export', wrap(async (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(Boolean).slice(0, 10000) : null;
     if (!ids?.length) return res.status(400).json({ error: 'No leads selected' });
