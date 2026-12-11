@@ -5,12 +5,11 @@ import { dateTime, num } from '../format.js'
 import { LIST_FILTERS, SALES_STATUSES, statusInfo, filterLeads, sortLeads, leadKpis, completeness } from '../../../server/src/lender/leadView.js'
 import { explainLead, stepCounts } from '../../../server/src/lender/explain.js'
 import GrokDiscovery from './GrokDiscovery.jsx'
-import LeadSources from './LeadSources.jsx'
+import LeadSources, { scrub, sourceName } from './LeadSources.jsx'
 
 // Every lender lead of this workspace (Lead Finder DB): filters, full research per lead with its sources,
 // sales status + call notes, CSV export of the filtered list (engine columns first, then the sales columns).
 
-const MARKETING_TONE = { 'not marketing': 'ok', light: 'ok', active: 'warn', heavy: 'bad' } // not marketing = better prospect
 const TRAFFIC_TONE = { high: 'bad', medium: 'warn', low: 'ok', none: 'ok' } // low traffic = better prospect
 const STATUS_TONE = { neutral: 'neutral', info: 'info', success: 'ok', warning: 'warn', danger: 'bad' }
 const EMAIL_TONE = { verified: 'ok', catch_all: 'warn', risky: 'warn', guess: 'neutral', unknown: 'neutral', invalid: 'bad' }
@@ -49,7 +48,7 @@ function Sources({ list }) {
   if (!list?.length) return null
   return (
     <div className="space-y-0.5">
-      {list.map((s, i) => <div key={i} className="text-[12px]">{nice(s.source)}{s.detail ? ` - ${s.detail}` : ''} {s.url && <A href={s.url}>[link]</A>}</div>)}
+      {list.map((s, i) => <div key={i} className="text-[12px]">{sourceName(s.source)}{s.detail ? ` - ${scrub(s.detail)}` : ''} {s.url && <A href={s.url}>[link]</A>}</div>)}
     </div>
   )
 }
@@ -89,12 +88,12 @@ function ResearchTrail({ lender }) {
                   <li key={i}>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge tone={RESULT_TONE[st.result] || 'neutral'}>{RESULT_TEXT[st.result] || st.result}</Badge>
-                      <span className="font-semibold text-ink">{st.layer}</span>
+                      <span className="font-semibold text-ink">{scrub(st.layer)}</span>
                       {st.tool && <span className="text-muted">via {st.tool}</span>}
                       {st.stage && <span className="text-muted">- stage {st.stage}</span>}
                       {st.rebuilt && <span className="text-[10px] uppercase tracking-wider text-muted">rebuilt</span>}
                     </div>
-                    {(st.detail || st.url) && <div className="text-body">{st.detail} {st.url && <A href={st.url}>[source]</A>}</div>}
+                    {(st.detail || st.url) && <div className="text-body">{scrub(st.detail)} {st.url && <A href={st.url}>[source]</A>}</div>}
                   </li>
                 ))}
               </ol>
@@ -255,11 +254,11 @@ export function LeadView({ lead, note, setNote, save, saving, err, raw, setRaw }
 
       <Section title="Contacts">
         <KV rows={[
-          ['Owner email', oe ? <span key="oe">{oe.value} <Badge tone={EMAIL_TONE[oe.status] || 'neutral'}>{nice(oe.status)}</Badge> <span className="text-muted">{oe.status === 'verified' && !oe.url ? 'mailbox confirmed' : nice(oe.source)}</span> {oe.url && <A href={oe.url}>[link]</A>}</span> : null],
-          ['Owner phone', op ? <span key="op">{op.e164 || op.value} {op.confidence && <Badge tone={op.confidence === 'confirmed' ? 'ok' : 'warn'}>{op.confidence}</Badge>} <span className="text-muted">{nice(op.source)}</span> {op.url && <A href={op.url}>[link]</A>}</span> : null],
+          ['Owner email', oe ? <span key="oe">{oe.value} <Badge tone={EMAIL_TONE[oe.status] || 'neutral'}>{nice(oe.status)}</Badge> <span className="text-muted">{oe.status === 'verified' && !oe.url ? 'mailbox confirmed' : sourceName(oe.source)}</span> {oe.url && <A href={oe.url}>[link]</A>}</span> : null],
+          ['Owner phone', op ? <span key="op">{op.e164 || op.value} {op.confidence && <Badge tone={op.confidence === 'confirmed' ? 'ok' : 'warn'}>{op.confidence}</Badge>} <span className="text-muted">{sourceName(op.source)}</span> {op.url && <A href={op.url}>[link]</A>}</span> : null],
           ['Business phones', (c.business?.phones || []).length ? <div key="bp">{c.business.phones.map((p, i) => <div key={i}>{p.value}{p.type === 'mobile' ? <span className="text-muted"> (cell, labelled on the page)</span> : p.type === 'toll_free' ? <span className="text-muted"> (toll-free)</span> : null} <A href={p.url}>[link]</A></div>)}</div> : null],
           ['Business emails', (c.business?.emails || []).length ? <div key="be">{c.business.emails.map((e, i) => <div key={i}>{e.value} <Badge tone={EMAIL_TONE[e.status] || 'neutral'}>{nice(e.status || 'seen')}</Badge> <A href={e.url}>[link]</A></div>)}</div> : null],
-          ['Owner WhatsApp', c.owner?.whatsapp ? <span key="ow">{c.owner.whatsapp.e164 || c.owner.whatsapp.value} <span className="text-muted">{nice(c.owner.whatsapp.source)}</span> {c.owner.whatsapp.url && <A href={c.owner.whatsapp.url}>[link]</A>}</span> : null],
+          ['Owner WhatsApp', c.owner?.whatsapp ? <span key="ow">{c.owner.whatsapp.e164 || c.owner.whatsapp.value} <span className="text-muted">{sourceName(c.owner.whatsapp.source)}</span> {c.owner.whatsapp.url && <A href={c.owner.whatsapp.url}>[link]</A>}</span> : null],
           ['WhatsApp', (c.business?.whatsapp || []).length ? <div key="wa">{c.business.whatsapp.map((w, i) => (typeof w === 'string' ? <div key={i}>{w}</div> : <div key={i}>{w.e164 || w.value}{w.who ? <span className="text-muted"> ({w.who})</span> : null} {w.url && <A href={w.url}>[link]</A>}</div>))}</div> : null],
           ['Company LinkedIn', l.linkedin?.company ? <A key="cl" href={l.linkedin.company.url} /> : null],
           ['Socials', Object.entries(l.socials || {}).filter(([, v]) => v).length ? <div key="so">{Object.entries(l.socials).filter(([, v]) => v).map(([k, v]) => <div key={k}>{k}: <A href={v} /></div>)}</div> : null],
@@ -269,7 +268,7 @@ export function LeadView({ lead, note, setNote, save, saving, err, raw, setRaw }
       <Section title="Research completeness">
         <KV rows={[
           ['Re-enriched', l.enrichment?.runs ? <div key="en"><span>{l.enrichment.runs} time{l.enrichment.runs === 1 ? '' : 's'}, last {dateTime(l.enrichment.enrichedAt)}</span>{(l.enrichment.history || []).slice(-5).reverse().map((h, i) => <div key={i} className="text-[12px] text-muted">{dateTime(h.at)}: {(h.added || []).length ? `added ${h.added.join(', ')}` : 'nothing new found'}</div>)}</div> : null],
-          ['Score', rs.score != null ? <span key="rs"><b>{rs.score}%</b>{(rs.families || []).length ? <span className="text-muted"> - owner confirmed by: {rs.families.join(', ')}</span> : null}</span> : null],
+          ['Score', rs.score != null ? <span key="rs"><b>{rs.score}%</b>{(rs.families || []).length ? <span className="text-muted"> - owner confirmed by: {[...new Set(rs.families.map(sourceName))].join(', ')}</span> : null}</span> : null],
           ['Still missing', (rs.missing || []).join('; ')],
         ]} />
       </Section>
@@ -307,7 +306,7 @@ export function LeadView({ lead, note, setNote, save, saving, err, raw, setRaw }
 
       <Section title="Found in">
         <ul className="ml-4 list-disc space-y-0.5 text-[12px]">
-          {(l.discoveredFrom || []).map((d, i) => <li key={i}>{nice(d.source)}{d.detail ? ` - ${d.detail}` : ''} <A href={d.url}>[link]</A></li>)}
+          {(l.discoveredFrom || []).map((d, i) => <li key={i}>{sourceName(d.source)}{d.detail ? ` - ${scrub(d.detail)}` : ''} <A href={d.url}>[link]</A></li>)}
         </ul>
       </Section>
 
@@ -317,7 +316,7 @@ export function LeadView({ lead, note, setNote, save, saving, err, raw, setRaw }
 
       {(l.notes || []).length > 0 && (
         <Section title="Engine notes">
-          <ul className="ml-4 list-disc space-y-0.5 text-[12px] text-muted">{l.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+          <ul className="ml-4 list-disc space-y-0.5 text-[12px] text-muted">{l.notes.map((n, i) => <li key={i}>{scrub(n)}</li>)}</ul>
         </Section>
       )}
 
@@ -326,7 +325,7 @@ export function LeadView({ lead, note, setNote, save, saving, err, raw, setRaw }
         {raw && <pre className="cl-scroll mt-2 max-h-[360px] overflow-auto whitespace-pre-wrap break-all rounded-input border border-line bg-bone p-2 text-[11px]">{JSON.stringify(l, null, 2)}</pre>}
       </Section>
       </details>
-      <p className="mt-4 text-[11px] text-muted">Run {lead.run_name || '-'}{lead.rep_batch ? ` - rep batch ${lead.rep_batch}` : ''}{l.leadSource ? ` - source ${l.leadSource}` : ''} - first seen {dateTime(lead.first_seen)} - updated {dateTime(lead.updated_at)}</p>
+      <p className="mt-4 text-[11px] text-muted">Run {scrub(lead.run_name) || '-'}{lead.rep_batch ? ` - rep batch ${lead.rep_batch}` : ''}{l.leadSource ? ` - source ${l.leadSource}` : ''} - first seen {dateTime(lead.first_seen)} - updated {dateTime(lead.updated_at)}</p>
     </div>
   )
 }
@@ -478,7 +477,7 @@ export default function LenderLeads({ api }) {
               <option value="any">State: any</option>{states.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
             <select className={`${selectClass} min-w-0 flex-1`} value={f.run} onChange={set('run')} aria-label="Run">
-              <option value="any">Run: any</option>{runs.map((r) => <option key={r} value={r}>{r}</option>)}
+              <option value="any">Run: any</option>{runs.map((r) => <option key={r} value={r}>{scrub(r)}</option>)}
             </select>
           </div>
         </div>
@@ -494,7 +493,7 @@ export default function LenderLeads({ api }) {
                     <thead className="border-b border-line bg-bone">
                       <tr className="text-[10px] font-semibold uppercase tracking-wider text-muted">
                         {th('complete', 'Data', true)}{th('company', 'Company')}{th('owner', 'Owner')}{th(null, 'Owner phone')}{th(null, 'Business phone')}{th(null, 'Owner email')}{th(null, 'Business email')}
-                        {th(null, 'Ads')}{th(null, 'Traffic')}{th(null, 'Marketing')}{th('reviews', 'Reviews', true)}{th('loans', 'Loans', true)}{th('last_loan', 'Last loan')}{th('state', 'HQ')}{th('research', 'Research', true)}{th('status', 'Sales')}
+                        {th(null, 'Ads')}{th(null, 'Traffic')}{th('reviews', 'Reviews', true)}{th('loans', 'Loans', true)}{th('last_loan', 'Last loan')}{th('state', 'HQ')}{th('research', 'Research', true)}{th('status', 'Sales')}
                       </tr>
                     </thead>
                     <tbody>
@@ -511,7 +510,6 @@ export default function LenderLeads({ api }) {
                             <td className="px-3 py-2.5 text-[12px]">{bizEmail(l) ? <>{bizEmail(l)}{l.business_email_status ? <div><Badge tone={EMAIL_TONE[l.business_email_status] || 'neutral'}>{emailLabel(l.business_email_status)}</Badge></div> : null}</> : <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5">{l.google_ads || '-'}</td>
                             <td className="px-3 py-2.5 text-[12px]">{l.traffic_tier ? <Badge tone={TRAFFIC_TONE[l.traffic_tier] || 'neutral'}>{l.traffic_tier}</Badge> : <span className="text-muted">-</span>}{l.visit_band ? <div className="mt-1 whitespace-nowrap font-mono text-[12px] text-ink">{l.visit_band}<span className="font-sans text-[11px] text-muted"> visits/mo</span></div> : null}</td>
-                            <td className="px-3 py-2.5 text-[12px]">{l.marketing ? <Badge tone={MARKETING_TONE[l.marketing] || 'neutral'}>{l.marketing}</Badge> : <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5 text-right font-mono text-xs">{l.reviews ?? '-'}{l.rating ? <span className="text-muted"> ({l.rating})</span> : null}</td>
                             <td className="px-3 py-2.5 text-right font-mono text-xs">{l.loans || ''}</td>
                             <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{l.last_loan || ''}{l.loans_90d ? <div className="text-[11px] text-muted">{l.loans_90d} in 90d</div> : null}</td>

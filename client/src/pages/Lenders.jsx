@@ -221,7 +221,7 @@ function ReEnrich({ api, onStarted, jobs }) {
               <label key={k} className="flex items-center gap-1.5"><input type="checkbox" checked={form.missing.includes(k)} onChange={() => toggleMissing(k)} /> {label}</label>
             ))}
           </div>
-          <label className="mt-2 flex items-center gap-2 text-[12px] text-body" title="Leads imported from the hand-built list (run name starts with hamza_manual)">
+          <label className="mt-2 flex items-center gap-2 text-[12px] text-body" title="Leads imported from the hand-built research list">
             <input type="checkbox" checked={form.imported} onChange={(e) => setForm({ ...form, imported: e.target.checked })} /> Only leads imported by hand
           </label>
         </div>

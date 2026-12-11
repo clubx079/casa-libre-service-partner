@@ -10,12 +10,35 @@ const day = (iso) => (iso ? String(iso).slice(0, 10) : null)
 const list = (v) => (Array.isArray(v) ? v : [])
 const digits = (v) => String(v || '').replace(/\D/g, '').slice(-10)
 
+/** Display text without internal names (run ids, people). */
+export function scrub(text) {
+  if (text == null) return text
+  return String(text)
+    .replace(/hamza[_\s-]*manual[_\s-]*(research)?[_\s-]*(list)?/gi, 'hand research ')
+    .replace(/hamza'?s?\s*/gi, '')
+    .replace(/\s{2,}/g, ' ').trim()
+}
+
+// The tools the engine uses, and what each one is for (shown above the data points).
+export const TOOL_GUIDE = [
+  ['Company website', "the lender's own pages: team, about, contact"],
+  ['Web search', 'free search results, including LinkedIn profile links (LinkedIn itself is never opened)'],
+  ['Grok bot', 'searches X posts and the web for owners, contacts and recent lending posts'],
+  ['Claude', "reads the website when the engine's rules are not sure"],
+  ['DataForSEO', 'monthly visits from Google, keywords, and whether they pay for Google Ads'],
+  ['Google Ads Transparency Center', "Google's public record of a company's ads"],
+  ['Google Maps profile', 'reviews, rating and address'],
+  ['MillionVerifier', 'checks that an email mailbox really exists'],
+  ['Lender directories', 'AAPL, PrivateLenderLink, NMLS, SEC filings'],
+  ['Public property records', 'loans the lender actually made'],
+]
+
 /** Engine source ids -> the tool / place in plain words. */
 export function sourceName(src) {
   const s = String(src || '').toLowerCase()
   if (!s) return 'Engine'
-  if (s === 'gold') return "Hamza's lead sheet"
-  if (s === 'manual' || s.startsWith('hand') || s.includes('manual')) return 'Hand research (Hamza)'
+  if (s === 'gold') return 'Lead list'
+  if (s === 'manual' || s.startsWith('hand') || s.includes('manual')) return 'Hand research'
   if (s.startsWith('sfr') || s.includes('elementix')) return 'Public property records'
   if (s.startsWith('grok')) return 'Grok bot (X and web)'
   if (s === 'llm' || s.startsWith('claude')) return 'Claude (read the website)'
@@ -87,7 +110,7 @@ function rowsFor(lead) {
     key: 'owner', label: 'Owner', trace: 'owner',
     value: o?.name ? <>{o.name}{o.title ? <span className="font-normal text-secondary">, {o.title}</span> : null}</> : null,
     badge: o?.name ? (o.confirmed ? ['ok', 'confirmed by 2+ sources'] : ['warn', 'one source']) : null,
-    sources: dedupe(list(o?.sources).map((x) => ({ tool: sourceName(x.source), text: x.detail && x.detail !== o.title ? x.detail : null, url: x.url }))),
+    sources: dedupe(list(o?.sources).map((x) => ({ tool: sourceName(x.source), url: x.url }))),
   })
   rows.push({
     key: 'owner_email', label: 'Owner email', trace: 'owner_email',
@@ -147,8 +170,8 @@ function rowsFor(lead) {
   rows.push({
     key: 'meta_ads', label: 'Facebook / Instagram ads', trace: null,
     value: meta ? (meta.running ? `Running${meta.count != null ? ` (${meta.count})` : ''}` : 'None active') : null,
-    sources: meta ? [{ tool: 'Grok bot + Meta Ad Library', text: meta.evidence, url: meta.url }] : [],
-    empty: 'Not checked yet: the Grok bot checks the Meta Ad Library on the next run.',
+    sources: meta ? [{ tool: 'Grok bot (read the Meta Ad Library page)', text: meta.evidence, url: meta.url }] : [],
+    empty: 'Not available: Meta has no API for US business ads, and its Ad Library website could not be read for this lead.',
   })
 
   // Traffic: DataForSEO's Google estimate first, then the free signals.
@@ -163,12 +186,6 @@ function rowsFor(lead) {
       t.grokEstimate && { tool: 'Grok bot', text: `${n(t.grokEstimate.monthlyVisits3mAvg)} visits/month (3-month average)`, url: t.grokEstimate.url },
       t.trancoRank && { tool: 'Tranco top-sites list', text: `rank ${n(t.trancoRank)} of 1M` },
     ].filter(Boolean),
-  })
-  rows.push({
-    key: 'marketing', label: 'Marketing', trace: 'marketing',
-    value: m?.verdict ? m.verdict[0].toUpperCase() + m.verdict.slice(1) : null,
-    badge: m?.verdict ? [{ heavy: 'bad', active: 'warn' }[m.verdict] || 'ok', m.verdict === 'not marketing' || m.verdict === 'light' ? 'good prospect' : 'already marketing'] : null,
-    sources: m ? [{ tool: 'Engine rules', text: `worked out from: ${m.evidence || 'ads, pixels, reviews and search results'}` }] : [],
   })
   rows.push({
     key: 'reviews', label: 'Google reviews', trace: 'google_profile',
@@ -209,7 +226,7 @@ function Source({ s }) {
     <li className="leading-snug">
       {s.tone ? <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${TONE_DOT[s.tone] || 'bg-ink/30'}`} aria-hidden /> : null}
       <span className="font-semibold text-ink">{s.tool}</span>
-      {s.text ? <span className="text-body"> - {s.text}</span> : null}
+      {s.text ? <span className="text-body"> - {scrub(s.text)}</span> : null}
       {s.at ? <span className="text-muted"> ({day(s.at)})</span> : null}
       {s.url ? <> <a href={s.url} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-info underline underline-offset-2">open page</a></> : null}
     </li>
@@ -221,6 +238,13 @@ export default function LeadSources({ lead }) {
   try { rows = rowsFor(lead) } catch (e) { return <p className="text-[12px] text-err">Could not read this lead's data points ({e.message}).</p> }
   try { trail = explainLead(lead.data || {}) } catch { trail = [] }
   return (
+    <div>
+    <details className="mb-3 rounded-[12px] border border-line bg-bone px-4 py-2.5 text-[12px]">
+      <summary className="cursor-pointer font-semibold text-ink">Tools used and what each one is for</summary>
+      <ul className="mt-2 grid gap-x-6 gap-y-1 md:grid-cols-2">
+        {TOOL_GUIDE.map(([tool, what]) => <li key={tool}><span className="font-semibold text-ink">{tool}</span> <span className="text-secondary">- {what}</span></li>)}
+      </ul>
+    </details>
     <div className="overflow-hidden rounded-[14px] border border-line">
       <div className="grid grid-cols-[minmax(0,5fr)_minmax(0,7fr)] border-b border-line bg-bone px-4 py-2 text-[10px] font-semibold uppercase tracking-wider text-muted">
         <div>Data point</div><div>Where we found it, and how it was checked</div>
@@ -260,6 +284,7 @@ export default function LeadSources({ lead }) {
           </div>
         )
       })}
+    </div>
     </div>
   )
 }
