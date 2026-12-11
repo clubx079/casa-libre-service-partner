@@ -128,6 +128,7 @@ function rowEntry(row, page, pageUrl, stateAbbr) {
       state: stateAbbr,
       last90: row.last90,
       lastLoan: row.lastLoan,
+      volume: row.volume12 || null,
     } : null,
     products: /hard money/i.test(row.sfraType || '') ? ['hard_money'] : [],
     regionState: stateAbbr,

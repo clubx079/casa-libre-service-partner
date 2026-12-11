@@ -69,7 +69,7 @@ export function profileEntry(prof, url) {
     sourceProfileUrl: url,
     sfraType: prof.sfraType,
     discoveredFrom: { source: SOURCE, url, detail: `profile matched by name; ${detail}`.slice(0, 200) },
-    activity: prof.loans12 != null ? { loans: prof.loans12, period: '12 months', source: SOURCE, url, scope: 'national' } : null,
+    activity: prof.loans12 != null ? { loans: prof.loans12, period: '12 months', source: SOURCE, url, scope: 'national', volume: prof.volume12 || null } : null,
     size: { statesActive: prof.statesActive, loans12National: prof.loans12, borrowersAll: prof.borrowersAll },
     topStates: prof.topStates,
     products: /hard money/i.test(prof.sfraType || '') ? ['hard_money'] : [],

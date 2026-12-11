@@ -1,4 +1,5 @@
 // Run files (state.json) + outputs: leads.csv (ranked, Aerophone-first columns), leads.json, report.md.
+import { loanScale } from './loanScale.js';
 import { researchCompleteness, ownerFamilies } from './research.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -256,6 +257,9 @@ export const CSV_COLUMNS = [
   ['organic_ranking_queries', (l) => { const o = l.signals?.organic; return o?.checked ? `${o.rankingQueries} of ${o.moneyQueries}` : null; }],
   ['brand_first', (l) => yn(l.signals?.organic?.brandFirst)],
   ['organic_engine', (l) => (l.signals?.organic?.checked ? l.signals.organic.engine : null)],
+  ['loan_volume_12m_usd', (l) => loanScale(l)?.totalUsd ?? null],
+  ['avg_loan_usd', (l) => loanScale(l)?.avgUsd ?? null],
+  ['loan_volume_scope', (l) => { const x = loanScale(l); return x ? `${x.loans} loans, ${x.scope || 'all'} (${x.source})` : null; }],
   ['meta_ads_running', (l) => yn(l.signals?.metaAds?.running)],
   ['meta_ads_source', (l) => l.signals?.metaAds?.url],
   ['google_ads_count', (l) => l.signals?.googleAds?.adActivity?.adsCount ?? (l.signals?.googleAds?.basis === 'transparency_center' ? l.signals.googleAds.adCount : null)],

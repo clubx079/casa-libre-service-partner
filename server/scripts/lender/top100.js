@@ -61,7 +61,7 @@ if (!apply) {
 
 // --resave-extras: fill visit_band / marketing / whatsapp from each stored record (no paid calls, nothing deleted)
 if (has('--resave-extras')) {
-  let n = 0; let states = 0; let bizCols = true;
+  let n = 0; let states = 0; let tier = 0; let loanRows = 0;
   const AREA = { 316: 'KS', 262: 'WI', 602: 'AZ', 480: 'AZ', 623: 'AZ', 949: 'CA', 213: 'CA', 435: 'UT', 385: 'UT', 801: 'UT', 952: 'MN', 301: 'MD', 410: 'MD', 502: 'KY', 617: 'MA', 857: 'MA' };
   const areaState = (p) => { const d = String(p || '').replace(/\D/g, ''); const m = d.match(/^1?(\d{3})\d{7}$/); return m ? AREA[m[1]] || null : null; };
   for (const row of all) {
@@ -72,15 +72,20 @@ if (has('--resave-extras')) {
     // No state saved: take it from the phone's US area code (only codes listed below; never guessed beyond that).
     if (!row.state) { const st = areaState(row.owner_phone || row.phone); if (st) { body.state = st; states++; } }
     const where = `lender_leads?${W}&id=eq.${encodeURIComponent(row.id)}`;
-    const biz = { business_phone: full.business_phone ?? null, business_email: full.business_email ?? null, business_email_status: full.business_email_status ?? null };
-    if (bizCols) {
-      try { await call(where, { method: 'PATCH', prefer: 'return=minimal', body: { ...body, ...biz } }); n++; continue; }
-      catch (e) { if (e.status !== 400) throw e; bizCols = false; console.log('  (sql/007 not run: business phone / email columns skipped)'); }
+    // Newest SQL first: sql/008 loan amounts, sql/007 business contacts; a missing file drops only its columns.
+    const tiers = [
+      { ...body, business_phone: full.business_phone ?? null, business_email: full.business_email ?? null, business_email_status: full.business_email_status ?? null, loan_volume_usd: full.loan_volume_usd ?? null, avg_loan_usd: full.avg_loan_usd ?? null },
+      { ...body, business_phone: full.business_phone ?? null, business_email: full.business_email ?? null, business_email_status: full.business_email_status ?? null },
+      body,
+    ];
+    for (let t = tier; t < tiers.length; t++) {
+      try { await call(where, { method: 'PATCH', prefer: 'return=minimal', body: tiers[t] }); tier = t; break; }
+      catch (e) { if (e.status !== 400 || t === tiers.length - 1) throw e; console.log(`  (newer columns missing: falling back, step ${t + 1})`); }
     }
-    await call(where, { method: 'PATCH', prefer: 'return=minimal', body });
+    if (full.avg_loan_usd != null) loanRows++;
     n++;
   }
-  console.log(`re-saved traffic / marketing / WhatsApp${bizCols ? ' / business phone + email' : ''} on ${n} of ${all.length} leads; state filled from the area code on ${states}`);
+  console.log(`re-saved ${n} of ${all.length} leads (columns tier ${tier}: 0 = all, 1 = without loan amounts, 2 = without business contacts); loan amounts on ${loanRows}; state filled from the area code on ${states}`);
   process.exit(0);
 }
 

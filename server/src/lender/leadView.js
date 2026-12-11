@@ -10,10 +10,11 @@ export const LIST_COLUMNS = [
   'sales_updated_by', 'first_seen', 'updated_at',
 ];
 // Columns added by later SQL files, oldest first: sql/006 (visit estimate, marketing, WhatsApp), sql/007 (business
-// phone + email). If a file is not run yet the newest group is dropped first, so older columns keep working.
+// phone + email), sql/008 (loan volume + average loan). If a file is not run yet the newest group is dropped first, so older columns keep working.
 export const EXTRA_COLUMN_GROUPS = [
   ['visit_band', 'marketing', 'whatsapp'],
   ['business_phone', 'business_email', 'business_email_status'],
+  ['loan_volume_usd', 'avg_loan_usd'],
 ];
 export const EXTRA_LIST_COLUMNS = EXTRA_COLUMN_GROUPS.flat();
 

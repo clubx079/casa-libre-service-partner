@@ -26,7 +26,7 @@ describe('sql/006 columns on the row', () => {
     l.contacts = { ...(l.contacts || {}), business: { emails: [], phones: [], whatsapp: [{ value: '+1 305 555 0102', e164: '+13055550102' }] } };
     const row = toLeadRow(l, { workspaceUuid: 'w' });
     expect(row).toMatchObject({ visit_band: 'under 500 (est.)', marketing: 'not marketing', whatsapp: '+13055550102' });
-    expect(EXTRA_LIST_COLUMNS).toEqual(['visit_band', 'marketing', 'whatsapp', 'business_phone', 'business_email', 'business_email_status']);
+    expect(EXTRA_LIST_COLUMNS).toEqual(['visit_band', 'marketing', 'whatsapp', 'business_phone', 'business_email', 'business_email_status', 'loan_volume_usd', 'avg_loan_usd']);
   });
 });
 
@@ -53,5 +53,25 @@ describe('business contacts on the row (sql/007)', () => {
     };
     const row = toLeadRow(l, { workspaceUuid: 'w' });
     expect(row).toMatchObject({ owner_phone: '+14015550100', owner_email: 'o@x.com', business_phone: '+14015550123', business_email: 'info@x.com', business_email_status: 'catch_all' });
+  });
+});
+
+describe('loan scale (total + average loan)', async () => {
+  const { loanScale, parseMoney, moneyShort } = await import('../../src/lender/loanScale.js');
+  it('parses money and reads the source notes of older records', () => {
+    expect(parseMoney('$3.09M')).toBe(3090000);
+    expect(parseMoney('$850K')).toBe(850000);
+    expect(moneyShort(181765)).toBe('$182K');
+    const l = { activity: { loans: 138, source: 'privatelenderlink', byRegion: [
+      { loans: 25, scope: 'Indiana', source: 'sfranalytics', url: 'u1', detail: '#31 in Indiana: 25 loans (12 mo), $5.38M' },
+      { loans: 6, scope: 'Ohio', source: 'sfranalytics', url: 'u2', detail: '#40 in Ohio: 6 loans (12 mo), $1.2M' },
+    ] } };
+    const x = loanScale(l);
+    expect(x).toMatchObject({ loans: 25, totalUsd: 5380000, avgUsd: 215200, total: '$5.38M', avg: '$215K', scope: 'Indiana' });
+  });
+  it('prefers the national figure and returns null without dollar amounts', () => {
+    expect(loanScale({ activity: { loans: 10, source: 'privatelenderlink', byRegion: [] } })).toBeNull();
+    const l = { activity: { loans: 77, scope: 'national', source: 'sfranalytics', volume: '$12.6M' }, discoveredFrom: [{ source: 'sfranalytics', detail: '#6 in Milwaukee: 90 loans (12 mo), $20M' }] };
+    expect(loanScale(l)).toMatchObject({ scope: 'national', loans: 77, total: '$12.6M' });
   });
 });

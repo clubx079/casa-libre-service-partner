@@ -4,6 +4,7 @@ import { Badge, Button, Card, Empty, ErrorBanner, inputClass, Modal, Page, StatT
 import { dateTime, num } from '../format.js'
 import { LIST_FILTERS, SALES_STATUSES, statusInfo, filterLeads, sortLeads, leadKpis, completeness } from '../../../server/src/lender/leadView.js'
 import { explainLead, stepCounts } from '../../../server/src/lender/explain.js'
+import { moneyShort } from '../../../server/src/lender/loanScale.js'
 import GrokDiscovery from './GrokDiscovery.jsx'
 import LeadSources, { scrub, sourceName } from './LeadSources.jsx'
 
@@ -511,7 +512,7 @@ export default function LenderLeads({ api }) {
                             <td className="px-3 py-2.5">{l.google_ads || '-'}</td>
                             <td className="px-3 py-2.5 text-[12px]">{l.traffic_tier ? <Badge tone={TRAFFIC_TONE[l.traffic_tier] || 'neutral'}>{l.traffic_tier}</Badge> : <span className="text-muted">-</span>}{l.visit_band ? <div className="mt-1 whitespace-nowrap font-mono text-[12px] text-ink">{l.visit_band}<span className="font-sans text-[11px] text-muted"> visits/mo</span></div> : null}</td>
                             <td className="px-3 py-2.5 text-right font-mono text-xs">{l.reviews ?? '-'}{l.rating ? <span className="text-muted"> ({l.rating})</span> : null}</td>
-                            <td className="px-3 py-2.5 text-right font-mono text-xs">{l.loans || ''}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs">{l.loans || ''}{l.avg_loan_usd ? <><div className="font-sans text-[11px] text-ink">avg {moneyShort(Number(l.avg_loan_usd))}</div><div className="font-sans text-[11px] text-muted">{moneyShort(Number(l.loan_volume_usd))} on {Math.round(Number(l.loan_volume_usd) / Number(l.avg_loan_usd))} loans</div></> : null}</td>
                             <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{l.last_loan || ''}{l.loans_90d ? <div className="text-[11px] text-muted">{l.loans_90d} in 90d</div> : null}</td>
                             <td className="px-3 py-2.5 text-[12px]">{[l.city, l.state].filter(Boolean).join(', ')}</td>
                             <td className="px-3 py-2.5 text-right font-mono text-xs">{l.research_score != null ? `${l.research_score}%` : ''}</td>

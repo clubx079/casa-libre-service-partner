@@ -1,5 +1,6 @@
 import { Badge } from '../ui.jsx'
 import { explainLead } from '../../../server/src/lender/explain.js'
+import { loanScale } from '../../../server/src/lender/loanScale.js'
 
 // Lead page, top section: every data point on the left; on the right, where we found it (tool + page link)
 // and what checked it (MillionVerifier, a second source, ...). Built from the saved record; nothing is guessed.
@@ -39,7 +40,8 @@ export function sourceName(src) {
   if (!s) return 'Engine'
   if (s === 'gold') return 'Lead list'
   if (s === 'manual' || s.startsWith('hand') || s.includes('manual')) return 'Hand research'
-  if (s.startsWith('sfr') || s.includes('elementix')) return 'Public property records'
+  if (s.startsWith('sfr')) return 'SFR Analytics (property records)'
+  if (s.includes('elementix')) return 'Public property records'
   if (s.startsWith('grok')) return 'Grok bot (X and web)'
   if (s === 'llm' || s.startsWith('claude')) return 'Claude (read the website)'
   if (s.startsWith('linkedin')) return 'Web search (LinkedIn result)'
@@ -196,6 +198,13 @@ function rowsFor(lead) {
     key: 'loans', label: 'Recorded loans', trace: 'activity',
     value: act ? `${n(act.loans)} in ${act.period}${act.lastLoan ? `, last ${act.lastLoan}` : ''}` : null,
     sources: act ? [{ tool: sourceName(act.source || 'county'), text: act.scope, url: act.url }] : [],
+  })
+  const ls = loanScale(l)
+  rows.push({
+    key: 'loan_scale', label: 'Loan amounts (12 months)', trace: null,
+    value: ls ? <>{ls.total} total<span className="font-normal text-secondary">, average {ls.avg} per loan</span></> : null,
+    sources: ls ? [{ tool: sourceName(ls.source), text: `${n(ls.loans)} loans totalling ${ls.total}${ls.scope ? ` (${ls.scope})` : ''}; average = total / number of loans`, url: ls.url }] : [],
+    empty: 'No dollar amounts in the loan records we found for this lender.',
   })
   rows.push({
     key: 'type', label: 'Lender type', trace: 'type',

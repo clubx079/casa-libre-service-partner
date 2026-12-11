@@ -7,6 +7,7 @@
 import path from 'node:path';
 import { loadState, rankLenders, dialerFields, CSV_COLUMNS, realOwnerEmail, withoutGuesses, bestBusinessPhone, bestBusinessEmail } from './export.js';
 import { researchCompleteness } from './research.js';
+import { loanScale } from './loanScale.js';
 import { LIST_COLUMNS, EXTRA_LIST_COLUMNS, EXTRA_COLUMN_GROUPS, validStatus } from './leadView.js';
 import { mergeMissing } from './importCsv.js';
 import { pickBatch, nextBatchId, availableByTimezone, BATCH_GRADES, BATCH_SIZE } from './reps.js';
@@ -151,6 +152,8 @@ export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null,
     business_phone: (() => { const p = bestBusinessPhone(l); return p ? p.e164 || p.value : null; })(),
     business_email: bestBusinessEmail(l)?.value || null,
     business_email_status: bestBusinessEmail(l)?.status || null,
+    loan_volume_usd: loanScale(l)?.totalUsd ?? null,
+    avg_loan_usd: loanScale(l)?.avgUsd ?? null,
     loans: int(l.activity?.loans),
     last_loan: day(l.activity?.lastLoan),
     loans_90d: int(l.activity?.last90),
