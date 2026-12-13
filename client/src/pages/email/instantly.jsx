@@ -63,7 +63,7 @@ const RING_COLOR = { ok: 'text-ok', warn: 'text-warn', bad: 'text-bad', neutral:
 
 /**
  * Circular health meter (0-100). score null = no score yet: a dashed grey ring with `empty` in the middle.
- * Green 90+, amber 75-89, red below 75. The faint tick on the ring marks the 90% goal.
+ * Green 90+, amber 75-89, red below 75.
  */
 export function HealthRing({ score, size = 44, empty = '—', title }) {
   const stroke = size >= 40 ? 5 : 4
@@ -71,10 +71,6 @@ export function HealthRing({ score, size = 44, empty = '—', title }) {
   const c = 2 * Math.PI * r
   const has = score != null
   const pct = has ? Math.max(0, Math.min(100, score)) : 0
-  // 90% goal tick, clockwise from the top.
-  const goal = 0.9 * 2 * Math.PI
-  const tx = size / 2 + r * Math.sin(goal)
-  const ty = size / 2 - r * Math.cos(goal)
   return (
     <span className={`relative inline-flex shrink-0 items-center justify-center ${RING_COLOR[scoreTone(has ? score : null)]}`}
       style={{ width: size, height: size }} title={title} role="img" aria-label={has ? `Health ${score}%` : `Health: ${empty}`}>
@@ -86,7 +82,6 @@ export function HealthRing({ score, size = 44, empty = '—', title }) {
             strokeDasharray={`${(pct / 100) * c} ${c}`} style={{ transition: 'stroke-dasharray 600ms ease' }} />
         )}
       </svg>
-      {has && <span className="absolute h-1.5 w-1.5 rounded-full bg-ink/30" style={{ left: tx - 3, top: ty - 3 }} aria-hidden />}
       <span className={`relative font-mono font-semibold ${size >= 40 ? 'text-[12px]' : 'text-[10px]'} ${has ? 'text-ink' : 'text-muted'}`}>
         {has ? score : empty}
       </span>
