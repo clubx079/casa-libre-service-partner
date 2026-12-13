@@ -9,6 +9,7 @@ import { renderPage } from '../browser.js';
 import { rootDomainOf } from './schema.js';
 import { applyBlocklist, bankOrCreditUnionByName } from './blocklist.js';
 import { createFetcher, jsonCacheGet, jsonCacheSet } from './sources/fetch.js';
+import { allowSpend, claudeCost, paidCacheGet, paidCacheSet, recordSpend } from '../paid/index.js';
 import { productsFromText } from './sources/products.js';
 import { trace, clearTrace, TOOLS } from './trace.js';
 
@@ -268,9 +269,11 @@ async function callClaude(prompt, { structured = true } = {}) {
 /** Ask Claude Haiku; cached by domain. Returns { type, products, confidence, reasons } or null. */
 export async function llmClassify({ company, website, pages, log }) {
   const domain = rootDomainOf(website) || company;
-  const cached = jsonCacheGet('lender-llm-type', domain, 90);
+  const cached = (await paidCacheGet('claude-type', domain, 90)) ?? jsonCacheGet('lender-llm-type', domain, 90);
   if (cached) { llmUsage.cached++; return cached; }
   if (!config.anthropicKey || llmUsage.disabledReason) return null;
+  const allow = await allowSpend('claude');
+  if (!allow.ok) { log?.(`qualify: Claude not used: ${allow.reason}`); return null; }
   const prompt = buildLlmPrompt(company, website, pages);
   let d;
   try {
@@ -289,6 +292,8 @@ export async function llmClassify({ company, website, pages, log }) {
   llmUsage.inputTokens += d.usage?.input_tokens || 0;
   llmUsage.outputTokens += d.usage?.output_tokens || 0;
   llmUsage.costUsd = Math.round((llmUsage.inputTokens * PRICE_IN + llmUsage.outputTokens * PRICE_OUT) * 10000) / 10000;
+  const cost = claudeCost(d.usage);
+  recordSpend('claude', { calls: 1, costUsd: cost });
   if (d.stop_reason === 'refusal') return null;
   const text = (d.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
   let json;
@@ -300,6 +305,7 @@ export async function llmClassify({ company, website, pages, log }) {
     reasons: (json.reasons || []).map(String).slice(0, 3),
   };
   jsonCacheSet('lender-llm-type', domain, out);
+  await paidCacheSet('claude-type', domain, out, cost);
   return out;
 }
 

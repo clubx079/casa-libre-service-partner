@@ -180,6 +180,26 @@ export function createApp() {
 
   admin.get('/system', (_req, res) => res.json({ capabilities: caps(), quotaTimeZone: config.quotaTimeZone }));
 
+  // Paid APIs: daily / monthly limits per provider, the "good lead" rules, and what was spent (src/paid).
+  admin.get('/paid-apis', wrap(async (_req, res) => {
+    const p = await import('./paid/index.js');
+    const [settings, usage] = await Promise.all([p.getPaidSettings({ fresh: true }), p.paidUsageReport()]);
+    res.json({
+      providers: p.PROVIDERS, defaults: p.DEFAULT_SETTINGS, settings, usage,
+      keys: { claude: Boolean(config.anthropicKey), dataforseo: Boolean(process.env.DATAFORSEO_LOGIN && process.env.DATAFORSEO_PASSWORD), millionverifier: Boolean(process.env.MILLIONVERIFIER_API_KEY) },
+      db: { configured: p.paidDbConfigured(), error: p.paidDbError() },
+      timeZone: process.env.QUOTA_TIME_ZONE || 'Europe/Berlin',
+    });
+  }));
+  admin.put('/paid-apis/:provider', wrap(async (req, res) => {
+    const p = await import('./paid/index.js');
+    if (!p.PROVIDERS[req.params.provider]) return res.status(404).json({ error: 'Unknown provider' });
+    try {
+      const saved = await p.savePaidSettings(req.params.provider, req.body || {}, req.who?.email || 'admin');
+      res.json({ settings: saved });
+    } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  }));
+
   admin.get('/workspaces', wrap(async (_req, res) => {
     const list = await col('workspaces').find().sort({ createdAt: -1 }).toArray();
     res.json(await Promise.all(list.map((ws) => workspaceSummary(ws, { withCredentials: true }))));

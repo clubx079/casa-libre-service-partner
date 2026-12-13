@@ -74,6 +74,13 @@ function newState({ name, runDir, opts }) {
  * Returns the final state.
  */
 export async function runLenderPipeline(opts = {}) {
+  // Paid API spend of this run collects in state.spend (src/paid: limits, cache, usage).
+  const { withRunSpend } = await import('../paid/index.js');
+  const holder = { target: null };
+  return withRunSpend(holder, () => runPipeline(opts, holder));
+}
+
+async function runPipeline(opts, spendHolder) {
   const {
     name, states = [], counties = [], limit = 60, stages = null, from = null, seedLenders = null, candidates = null,
     timeBudgetMs = null, signal = null, isCancelled = () => false, stageOpts = {}, grok = {},
@@ -100,6 +107,8 @@ export async function runLenderPipeline(opts = {}) {
     for (const s of PIPELINE_STAGES.slice(PIPELINE_STAGES.indexOf(from))) { delete state.done[s]; forced.add(s); }
     log(`Re-running from "${from}"`);
   }
+  state.spend = state.spend || {};
+  spendHolder.target = state.spend;
   const save = () => { try { saveState(runDir, state); } catch (e) { log(`could not save state: ${e.message}`); } };
 
   const { fns, missing } = await loadStageFns(modules);
@@ -210,7 +219,9 @@ export async function runLenderPipeline(opts = {}) {
           log(`discover: ${extra.length} lenders from Grok discovery added (${result.stats.grokCandidatesNew} not found by the directories)`);
         }
       } else if (stage === 'qualify' || stage === 'signals' || stage === 'score') {
-        const fn = fns[STAGE_FN[stage]];
+        let fn = fns[STAGE_FN[stage]];
+        // The first score uses the free template sentence; Claude writes it once, at rescore (final grade).
+        if (fn && stage === 'score') { const scoreFn = fn; fn = (l, o) => scoreFn(l, { ...o, whyFit: false }); }
         if (!fn) { log(`${stage}: module not available, skipped`); result.stats.skippedStage = true; } else result = await perLender(stage, fn);
       } else if (stage === 'people' || stage === 'contacts') {
         const fn = fns[STAGE_FN[stage]];
@@ -251,7 +262,9 @@ export async function runLenderPipeline(opts = {}) {
         const fn = fns.scoreLender;
         if (!fn) { log('rescore: score module not available, skipped'); result.stats.skippedStage = true; } else {
           forced.add('rescore');
-          result = await perLender('rescore', fn, { stamp: 'rescore' });
+          // Paid data (DataForSEO) only for good leads, then the final grade + the Claude sentence (src/paid/gate.js).
+          const paid = opts.paidSignals || (await import('./paidSignals.js')).addPaidSignals;
+          result = await perLender('rescore', async (l, o) => fn(await paid(l, o), { ...o, whyFit: true }), { stamp: 'rescore' });
         }
       } else if (stage === 'grok') {
         const mode = grok.mode || 'auto';
@@ -302,6 +315,8 @@ export async function runLenderPipeline(opts = {}) {
     } catch (e) { log(`export failed: ${e.message}`); }
     save();
   }
+  const spent = Object.entries(state.spend || {}).map(([p, v]) => `${p}: ${v.calls} calls${v.costUsd ? `, US$${v.costUsd.toFixed(3)}` : ''}${v.cached ? `, ${v.cached} reused` : ''}${v.skipped ? `, ${v.skipped} stopped by a limit` : ''}`).join('; ');
+  if (spent) log(`Paid APIs this run: ${spent}`);
   log(`Run ${state.status}: ${state.lenders.filter((l) => !l.blocked).length} lenders kept, files in ${runDir}`);
   return state;
 }

@@ -5,6 +5,9 @@ import net from 'node:net';
 import { verifyEmails } from '../../verify.js';
 import { config } from '../../config.js';
 import { cacheGet, cacheSet, rateLimit } from '../people/cache.js';
+import { allowSpend, getPaidSettings, paidCacheGet, paidCacheSet, recordSpend } from '../../paid/index.js';
+
+const DAY = 86400000;
 
 // ---------- MillionVerifier (single verify API v3) ----------
 // GET https://api.millionverifier.com/api/v3/?api=KEY&email=EMAIL&timeout=10
@@ -18,25 +21,44 @@ export function mapMillionVerifier(data) {
   return MV_MAP[String(data.result || '').toLowerCase()] || 'unknown';
 }
 
-/** Verify one address with MillionVerifier. Returns 'unknown' without a key (never throws). */
+/**
+ * Verify one address with MillionVerifier. Returns 'unknown' without a key or over a limit (never throws).
+ * Answers are kept 30 days in the Lead Finder DB ("unknown" 1 day, so a flaky answer is retried tomorrow, not
+ * on every run); daily / monthly check limits come from the admin Paid APIs page (src/paid).
+ */
 export async function millionVerify(email, opts = {}) {
   const key = opts.apiKey ?? process.env.MILLIONVERIFIER_API_KEY;
   if (!key) return 'unknown';
-  const hit = cacheGet('mv', email, 30);
-  if (hit) { mvUsage.cached += 1; return hit; }
+  const addr = String(email).toLowerCase();
+  const saved = await paidCacheGet('millionverifier', addr, 30);
+  if (saved?.status && (saved.status !== 'unknown' || Date.now() - Date.parse(saved.at || 0) < DAY)) { mvUsage.cached += 1; return saved.status; }
+  const old = cacheGet('mv', email, 30);
+  if (old) { mvUsage.cached += 1; return old; }
+  if (!(await allowSpend('millionverifier', 1)).ok) return 'unknown';
   const doFetch = opts.fetchImpl || fetch;
   try {
     await rateLimit('api.millionverifier.com', 250);
     const url = `https://api.millionverifier.com/api/v3/?api=${encodeURIComponent(key)}&email=${encodeURIComponent(email)}&timeout=10`;
     const res = await doFetch(url, { signal: AbortSignal.timeout(20000) });
+    recordSpend('millionverifier', { calls: 1 });
     if (!res.ok) return 'unknown';
     const status = mapMillionVerifier(await res.json());
     mvUsage.calls += 1;
     if (status !== 'unknown') cacheSet('mv', email, status);
+    await paidCacheSet('millionverifier', addr, { status, at: new Date().toISOString() });
+    // A catch-all domain answers "catch_all" for every address: remember the domain so no more checks are spent on it.
+    if (status === 'catch_all' && addr.includes('@')) await paidCacheSet('mv-domain', addr.split('@')[1], { status, at: new Date().toISOString() });
     return status;
   } catch {
     return 'unknown';
   }
+}
+
+/** A domain MillionVerifier already showed is catch-all (kept 30 days). */
+export async function knownCatchAll(domain) {
+  if (!domain) return false;
+  const d = await paidCacheGet('mv-domain', String(domain).toLowerCase(), 30);
+  return d?.status === 'catch_all';
 }
 
 // ---------- SMTP ----------
@@ -82,10 +104,16 @@ export async function smtpVerify(domain, emails) {
 export async function verifyCandidates(domain, emails, opts = {}) {
   const statuses = Object.fromEntries(emails.map((e) => [e, 'unknown']));
   if (!emails.length) return { statuses, method: null };
-  const hasMv = opts.mv ? true : Boolean(process.env.MILLIONVERIFIER_API_KEY);
+  const hasMv = !opts.noMv && (opts.mv ? true : Boolean(process.env.MILLIONVERIFIER_API_KEY));
   if (hasMv) {
     const mv = opts.mv || millionVerify;
-    for (const e of emails.slice(0, opts.maxMv ?? 3)) {
+    // Known catch-all domain: every address there answers "catch_all", so no credit is spent to hear it again.
+    if (!opts.mv && (await knownCatchAll(domain || String(emails[0]).split('@')[1]))) {
+      statuses[emails[0]] = 'catch_all';
+      return { statuses, method: 'millionverifier', reused: 'catch-all domain' };
+    }
+    const max = opts.maxMv ?? (opts.mv ? 3 : (await getPaidSettings()).millionverifier?.maxPerLead ?? 3);
+    for (const e of emails.slice(0, max)) {
       statuses[e] = await mv(e);
       if (statuses[e] === 'verified' || statuses[e] === 'catch_all') break;
     }

@@ -41,6 +41,8 @@ export function adminApi(token) {
     updateWorkspace: (uuid, body) => r(`/workspaces/${uuid}`, { method: 'PATCH', body }),
     resetPassword: (uuid) => r(`/workspaces/${uuid}/reset-password`, { method: 'POST' }),
     deleteWorkspace: (uuid) => r(`/workspaces/${uuid}`, { method: 'DELETE' }),
+    paidApis: () => r('/paid-apis'),
+    savePaidApi: (provider, body) => r(`/paid-apis/${provider}`, { method: 'PUT', body }),
   }
 }
 

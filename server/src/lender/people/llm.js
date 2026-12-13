@@ -2,12 +2,12 @@
 // Short JSON answers only; every person it returns must appear verbatim in the page text.
 import { config } from '../../config.js';
 import { memo } from './cache.js';
+import { allowSpend, claudeCost, paidCacheGet, paidCacheSet, recordSpend, sha1 } from '../../paid/index.js';
 import { isPersonName, cleanPersonName } from './names.js';
 
 // Haiku 5.5 list price per million tokens (input / output).
 const PRICE_IN = 0.10; const PRICE_OUT = 0.50;
 export const llmUsage = { calls: 0, cached: 0, inputTokens: 0, outputTokens: 0, usd: 0, disabled: null };
-const budgetUsd = () => Number(process.env.LENDER_LLM_BUDGET_USD || 1);
 
 const SCHEMA = {
   type: 'object',
@@ -29,7 +29,8 @@ const SCHEMA = {
 async function callClaude(prompt) {
   if (!config.anthropicKey) return null;
   if (llmUsage.disabled) return null;
-  if (llmUsage.usd >= budgetUsd()) { llmUsage.disabled = 'budget reached'; return null; }
+  // Daily / monthly Claude limits: admin Paid APIs page (src/paid).
+  if (!(await allowSpend('claude')).ok) return null;
   const send = async (withFormat) => {
     const body = {
       model: config.anthropicModel || 'claude-haiku-5-5',
@@ -58,6 +59,7 @@ async function callClaude(prompt) {
   llmUsage.inputTokens += u.input_tokens || 0;
   llmUsage.outputTokens += u.output_tokens || 0;
   llmUsage.usd += ((u.input_tokens || 0) * PRICE_IN + (u.output_tokens || 0) * PRICE_OUT) / 1e6;
+  recordSpend('claude', { calls: 1, costUsd: claudeCost(u) });
   if (r.data.stop_reason === 'refusal') return null;
   const text = (r.data.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
   try { return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { return null; }
@@ -103,7 +105,14 @@ ${text}`;
   // LLM off (LENDER_LLM=false / opts.llm === false): nothing is sent (the heuristics alone decide).
   if (typeof opts.llm !== 'function' && (opts.llm === false || process.env.LENDER_LLM === 'false')) return null;
   const call = typeof opts.llm === 'function' ? opts.llm : callClaude;
-  const answer = typeof opts.llm === 'function' ? await call(prompt) : await memo('lender-llm', prompt, () => call(prompt), 90);
+  let answer;
+  if (typeof opts.llm === 'function') answer = await call(prompt);
+  else {
+    // Bought answers are kept 90 days in the Lead Finder DB (survives deploys); the old disk cache still counts.
+    const key = sha1(prompt);
+    answer = (await paidCacheGet('claude-people', key, 90)) ?? (await memo('lender-llm', prompt, () => null, 90));
+    if (answer == null) { answer = await call(prompt); if (answer != null) await paidCacheSet('claude-people', key, answer); }
+  }
   if (answer == null) return null;
   return groundPeople(answer, text);
 }

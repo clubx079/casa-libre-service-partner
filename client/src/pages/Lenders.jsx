@@ -42,7 +42,7 @@ export default function Lenders({ api }) {
           <Empty icon={Landmark} title="No lender runs yet" hint="Start a run above. A run of 60 lenders takes a few hours." />
         ) : (
           <div className="cl-scroll overflow-x-auto">
-            <table className="w-full min-w-[820px] text-left">
+            <table className="w-full min-w-[920px] text-left">
               <thead className="border-b border-line bg-bone">
                 <tr className="text-[10px] font-semibold uppercase tracking-wider text-muted">
                   <th className="px-4 py-2.5">Run</th>
@@ -50,6 +50,7 @@ export default function Lenders({ api }) {
                   <th className="px-4 py-2.5 text-right">Kept</th>
                   <th className="px-4 py-2.5 text-right">A / B / C</th>
                   <th className="px-4 py-2.5 text-right">With owner</th>
+                  <th className="px-4 py-2.5 text-right">Paid APIs</th>
                   <th className="px-4 py-2.5">Started</th>
                   <th className="px-4 py-2.5 text-right">Files</th>
                 </tr>
@@ -69,6 +70,7 @@ export default function Lenders({ api }) {
                       <td className="px-4 py-3 text-right font-mono text-xs">{num(s.kept)} <span className="text-muted">({num(s.blocked)} blocked)</span></td>
                       <td className="px-4 py-3 text-right font-mono text-xs">{num(s.gradeA)} / {num(s.gradeB)} / {num(s.gradeC)}</td>
                       <td className="px-4 py-3 text-right font-mono text-xs">{num(s.withDecisionMaker)}</td>
+                      <td className="px-4 py-3 text-right"><RunSpend spend={s.spend} /></td>
                       <td className="px-4 py-3 font-mono text-xs text-body">{dateTime(j.createdAt)}</td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-1.5">
@@ -79,7 +81,7 @@ export default function Lenders({ api }) {
                     </tr>,
                     open === j.id && (
                       <tr key={`${j.id}-detail`} className="border-b border-line bg-bone/50">
-                        <td colSpan={7} className="px-4 py-4"><RunDetail api={api} id={j.id} onChanged={load} /></td>
+                        <td colSpan={8} className="px-4 py-4"><RunDetail api={api} id={j.id} onChanged={load} /></td>
                       </tr>
                     ),
                   ]
@@ -294,6 +296,29 @@ function RunDetail({ api, id, onChanged }) {
         )}
         {msg && <p className="text-[12px] text-body">{msg}</p>}
       </div>
+    </div>
+  )
+}
+
+const SPEND_LABEL = { claude: 'Claude', dataforseo: 'DataForSEO', millionverifier: 'MillionVerifier' }
+
+/** What a run spent on paid APIs (limits: admin portal > Paid APIs). */
+function RunSpend({ spend }) {
+  const rows = Object.entries(spend || {}).filter(([, v]) => v && (v.calls || v.cached || v.skipped))
+  if (!rows.length) return <span className="font-mono text-xs text-muted">—</span>
+  const usd = rows.reduce((t, [, v]) => t + (v.costUsd || 0), 0)
+  const checks = spend.millionverifier?.calls || 0
+  const tip = rows.map(([p, v]) => [
+    `${SPEND_LABEL[p] || p}: ${v.calls} calls`,
+    v.costUsd ? `US$${v.costUsd.toFixed(3)}` : null,
+    v.cached ? `${v.cached} reused (not bought again)` : null,
+    v.skipped ? `${v.skipped} stopped by a limit` : null,
+  ].filter(Boolean).join(', ')).join('\n')
+  const skipped = rows.some(([, v]) => v.skipped)
+  return (
+    <div className="font-mono text-xs" title={tip}>
+      <div className="text-ink">US${usd.toFixed(2)}</div>
+      <div className={`text-[10px] ${skipped ? 'text-warn' : 'text-muted'}`}>{checks ? `${num(checks)} email checks` : 'no email checks'}{skipped ? ' · limit hit' : ''}</div>
     </div>
   )
 }

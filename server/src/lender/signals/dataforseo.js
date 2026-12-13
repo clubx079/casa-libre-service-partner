@@ -4,17 +4,16 @@
 //    in ad spend (estimated_paid_traffic_cost), and paid metrics (keywords the domain bids on in Google Ads).
 //  - ranked_keywords (limit 5, by search volume): the top keywords it ranks for, with position.
 // Credentials: DATAFORSEO_LOGIN + DATAFORSEO_PASSWORD (API login/password from app.dataforseo.com/api-access).
-// Results are cached 30 days per domain. A per-process spend cap (DATAFORSEO_BUDGET_USD, default 5) stops new calls
-// once reached, so one run can never drain the balance.
-import { cached, net } from './cache.js';
+// Bought only for good leads (see src/paid/gate.js, called from src/lender/paidSignals.js after rescoring). Answers are
+// kept 30 days per domain in the Lead Finder DB (survives deploys); spend counts against the daily and monthly limits
+// set on the admin "Paid APIs" page (src/paid).
+import { net } from './cache.js';
+import { allowSpend, paidCacheGet, paidCacheSet, recordSpend } from '../../paid/index.js';
 
 const API = 'https://api.dataforseo.com/v3/dataforseo_labs/google';
 const COST_PER_CALL = 0.0125;
-let spentUsd = 0;
 
 export const dataForSeoConfigured = (env = process.env) => Boolean(env.DATAFORSEO_LOGIN && env.DATAFORSEO_PASSWORD);
-export const dataForSeoSpent = () => spentUsd;
-export function resetDataForSeoSpend() { spentUsd = 0; }
 
 const round = (v) => (Number.isFinite(v) ? Math.round(v) : null);
 
@@ -55,34 +54,39 @@ export function dataForSeoEvidence(d) {
 }
 
 /**
- * Look a domain up (cached 30 days). Returns the parseDataForSeo() summary + { checkedAt, source }, or
- * { ok:false, skipped } when not configured / over budget / offline.
- * opts: { env, fetchImpl, budgetUsd }
+ * Look a domain up (kept 30 days). Returns the parseDataForSeo() summary + { checkedAt, source }, or
+ * { ok:false, skipped } when not configured / over a limit / offline.
+ * opts: { env, fetchImpl }
  */
 export async function lookupDataForSeo(domain, opts = {}) {
   const env = opts.env || process.env;
   if (!domain) return { ok: false, skipped: 'no domain' };
   if (!dataForSeoConfigured(env)) return { ok: false, skipped: 'DataForSEO not configured (DATAFORSEO_LOGIN / DATAFORSEO_PASSWORD)' };
   if (net.offline && !opts.fetchImpl) return { ok: false, skipped: 'offline' };
-  const budget = opts.budgetUsd ?? Number(env.DATAFORSEO_BUDGET_USD || 5);
   const fetchImpl = opts.fetchImpl || fetch;
   const auth = `Basic ${Buffer.from(`${env.DATAFORSEO_LOGIN}:${env.DATAFORSEO_PASSWORD}`).toString('base64')}`;
   const post = async (path, task) => {
     const res = await fetchImpl(`${API}/${path}/live`, { method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: JSON.stringify([task]) });
     return res.json();
   };
-  return cached('dataforseo', domain.toLowerCase(), 30, async () => {
-    if (spentUsd + 2 * COST_PER_CALL > budget) return { ok: false, skipped: `DataForSEO spend cap reached (US$${budget} per run)` };
-    spentUsd += 2 * COST_PER_CALL;
-    const base = { target: domain, location_code: 2840, language_code: 'en' };
-    try {
-      const [overview, ranked] = await Promise.all([
-        post('domain_rank_overview', base),
-        post('ranked_keywords', { ...base, limit: 5, order_by: ['keyword_data.keyword_info.search_volume,desc'] }),
-      ]);
-      return { ...parseDataForSeo(overview, ranked), checkedAt: new Date().toISOString(), source: 'DataForSEO Labs (Google, United States)' };
-    } catch (e) {
-      return { ok: false, error: `DataForSEO request failed: ${e.message}` };
-    }
-  }, (v) => v?.ok === true);
+  const key = domain.toLowerCase();
+  const hit = await paidCacheGet('dataforseo', key, 30);
+  if (hit?.ok) return { ...hit, cached: true };
+  const allow = await allowSpend('dataforseo', 2 * COST_PER_CALL);
+  if (!allow.ok) return { ok: false, skipped: allow.reason };
+  const base = { target: domain, location_code: 2840, language_code: 'en' };
+  try {
+    const [overview, ranked] = await Promise.all([
+      post('domain_rank_overview', base),
+      post('ranked_keywords', { ...base, limit: 5, order_by: ['keyword_data.keyword_info.search_volume,desc'] }),
+    ]);
+    const out = { ...parseDataForSeo(overview, ranked), checkedAt: new Date().toISOString(), source: 'DataForSEO Labs (Google, United States)' };
+    const cost = out.cost || 2 * COST_PER_CALL;
+    recordSpend('dataforseo', { calls: 2, costUsd: cost });
+    if (out.ok) await paidCacheSet('dataforseo', key, out, cost);
+    return out;
+  } catch (e) {
+    recordSpend('dataforseo', { calls: 2, costUsd: 2 * COST_PER_CALL });
+    return { ok: false, error: `DataForSEO request failed: ${e.message}` };
+  }
 }

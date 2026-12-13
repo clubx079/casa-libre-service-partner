@@ -17,6 +17,7 @@ import { loadSitemapPages } from './sitemap.js';
 import { searchDomainEmails } from './websearch.js';
 import { findBiggerPocketsProfile } from './biggerpockets.js';
 import { verifyCandidates, smtpVerify, port25Open } from './verify.js';
+import { leadQuality } from '../../paid/gate.js';
 import { collectWhatsApp, normalizeWhatsApp, addWhatsApp } from './whatsapp.js';
 
 const STAGE = 'contacts';
@@ -292,7 +293,10 @@ export async function findContacts(lender, opts = {}) {
       // Pattern guesses on a freemail domain make no sense.
       if (!cand.published && isFreemail(cand.candidates[0])) cand.candidates = [];
       else {
-        const v = await verifyCandidates(checkDomain, cand.published ? cand.candidates : cand.candidates.slice(0, 6), { mv: opts.mv, smtp: opts.smtp, controls: checkDomain === domain ? controls : [] });
+        // MillionVerifier credits only for good leads (src/paid/gate.js); others use the free SMTP probe when it works.
+        const q = leadQuality(lender);
+        if (!q.good && !opts.mv) note(`MillionVerifier not used: ${q.reason}`);
+        const v = await verifyCandidates(checkDomain, cand.published ? cand.candidates : cand.candidates.slice(0, 6), { mv: opts.mv, noMv: !q.good && !opts.mv, smtp: opts.smtp, controls: checkDomain === domain ? controls : [] });
         ({ statuses, method } = v);
         if (v.unreliable) { smtpUnreliable = true; note('mail server rejected addresses the lender publishes; SMTP rejections ignored'); }
       }

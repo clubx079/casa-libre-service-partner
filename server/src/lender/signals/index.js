@@ -12,7 +12,7 @@ import { findGbp } from './gbp.js';
 import { collectTraffic } from './traffic.js';
 import { collectOrganic } from './organic.js';
 import { marketingSummary } from './marketing.js';
-import { lookupDataForSeo, dataForSeoConfigured, dataForSeoEvidence } from './dataforseo.js';
+import { dataForSeoEvidence } from './dataforseo.js';
 import { trace, clearTrace, TOOLS } from '../trace.js';
 
 export { analyzeSite } from './site.js';
@@ -170,13 +170,9 @@ export async function collectSignals(lender, opts = {}) {
     }
   }
 
-  // 6b. DataForSEO (paid, approved): Google traffic estimate, Google Ads keywords, top keywords. Only when configured.
-  if (!skip.has('dataforseo') && domain && site.reachable !== false && dataForSeoConfigured()) {
-    const d = await step('dataforseo', () => lookupDataForSeo(domain));
-    const layer = 'DataForSEO (Google traffic, Google Ads, keywords)';
-    if (d?.ok) { lender.signals.dataforseo = d; T('traffic', layer, TOOLS.fetch, 'found', dataForSeoEvidence(d), 'https://app.dataforseo.com/'); }
-    else if (d) T('traffic', layer, TOOLS.fetch, d.skipped ? 'skipped' : 'failed', d.skipped || d.error || 'no answer');
-  }
+  // 6b. DataForSEO (paid) is not bought here: it runs after rescoring, only for good leads (src/lender/paidSignals.js).
+  // A fresh answer already on the lead (earlier run) is kept as it is.
+  if (lender.signals.dataforseo?.ok) T('traffic', 'DataForSEO (Google traffic, Google Ads, keywords)', TOOLS.fetch, 'found', `${dataForSeoEvidence(lender.signals.dataforseo)} (from ${String(lender.signals.dataforseo.checkedAt || '').slice(0, 10) || 'an earlier run'})`, 'https://app.dataforseo.com/');
 
   // 7. one marketing summary (pure, from the signals above + Grok's Meta ads answer when present)
   const m = await step('marketing summary', () => marketingSummary(lender.signals));

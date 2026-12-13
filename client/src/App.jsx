@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Building2, Contact, History, Landmark, LogOut, Menu, Search, Settings2, Users as UsersIcon } from 'lucide-react'
+import { Building2, Contact, Gauge, History, Landmark, LogOut, Menu, Search, Settings2, Users as UsersIcon } from 'lucide-react'
 import { adminApi, session, workspaceApi } from './api.js'
 import { interceptLinks, match, navigate, usePath } from './router.js'
 import { ErrorBanner } from './ui.jsx'
@@ -14,6 +14,7 @@ import LenderLeads from './pages/LenderLeads.jsx'
 import AdminWorkspaces from './pages/AdminWorkspaces.jsx'
 import AdminWorkspace from './pages/AdminWorkspace.jsx'
 import Setup from './pages/Setup.jsx'
+import PaidApis from './pages/PaidApis.jsx'
 import EmailPages from './pages/email/index.jsx'
 import { emailNav, emailPage } from './pages/email/nav.js'
 import { PRODUCTS, lastProduct, productHome, productOfPath, rememberProduct } from './pages/email/store.js'
@@ -133,10 +134,11 @@ function AdminArea({ path }) {
   const onAuthError = (e) => { if (e?.status === 401) logout() }
 
   const detail = match('/admin/workspaces/:uuid', path)
-  const active = path.startsWith('/admin/system') ? 'system' : 'workspaces'
+  const active = path.startsWith('/admin/system') ? 'system' : path.startsWith('/admin/paid-apis') ? 'paid' : 'workspaces'
   const nav = [
     { section: 'Admin' },
     { key: 'workspaces', href: '/admin/workspaces', label: 'Workspaces', icon: Building2 },
+    { key: 'paid', href: '/admin/paid-apis', label: 'Paid APIs', icon: Gauge },
     { key: 'system', href: '/admin/system', label: 'System', icon: Settings2 },
   ]
 
@@ -144,6 +146,7 @@ function AdminArea({ path }) {
     <Shell nav={nav} active={active} footer={<AccountFooter email={admin.email} role="Super admin" onLogout={logout} />}>
       {detail ? <AdminWorkspace key={detail.uuid} api={api} uuid={detail.uuid} onAuthError={onAuthError} />
         : active === 'system' ? <SystemPage api={api} onAuthError={onAuthError} />
+        : active === 'paid' ? <PaidApis api={api} onAuthError={onAuthError} />
           : <AdminWorkspaces api={api} onAuthError={onAuthError} />}
     </Shell>
   )

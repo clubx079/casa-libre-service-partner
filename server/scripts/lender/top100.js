@@ -26,7 +26,9 @@ for (const f of ['dataforseo.env', 'millionverifier.env']) {
   const p = path.join(os.homedir(), '.secrets', f);
   if (fs.existsSync(p)) for (const [k, v] of Object.entries(parseEnvFile(fs.readFileSync(p, 'utf8')))) if (!process.env[k]) process.env[k] = v;
 }
-const { lookupDataForSeo, dataForSeoSpent } = await import('../../src/lender/signals/dataforseo.js');
+const { lookupDataForSeo } = await import('../../src/lender/signals/dataforseo.js');
+const { withRunSpend } = await import('../../src/paid/index.js');
+const spend = { target: {} }; // limits: admin Paid APIs page
 const { marketingSummary } = await import('../../src/lender/signals/marketing.js');
 const { millionVerify, mvUsage } = await import('../../src/lender/contacts/verify.js');
 
@@ -111,7 +113,7 @@ for (const [i, row] of keep.entries()) {
   if (!l) { console.log(`  skip ${row.company}: no stored record`); continue; }
   l.signals = l.signals || {};
   if (row.domain) {
-    const d = await lookupDataForSeo(row.domain, { budgetUsd: Number(process.env.DATAFORSEO_BUDGET_USD || 4) });
+    const d = await withRunSpend(spend, () => lookupDataForSeo(row.domain));
     if (d?.ok) { l.signals.dataforseo = d; tally.dfs++; if (d.runningGoogleAds) tally.ads++; }
     else console.log(`  DataForSEO ${row.domain}: ${d?.skipped || d?.error}`);
   }
@@ -132,5 +134,5 @@ for (const [i, row] of keep.entries()) {
   if (!extras) await call(where, { method: 'PATCH', body: pick(COLS), prefer: 'return=minimal' });
   if ((i + 1) % 10 === 0) console.log(`  ${i + 1}/${keep.length} checked`);
 }
-console.log(`DataForSEO: ${tally.dfs} of ${keep.length} domains (${tally.ads} running Google Ads), spent ~US$${dataForSeoSpent().toFixed(2)}`);
+console.log(`DataForSEO: ${tally.dfs} of ${keep.length} domains (${tally.ads} running Google Ads), spent ~US$${(spend.target.dataforseo?.costUsd || 0).toFixed(2)}`);
 console.log(`MillionVerifier: ${JSON.stringify(tally.mv)} (${mvUsage.calls} credits used, ${mvUsage.cached} from cache)`);

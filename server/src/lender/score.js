@@ -7,6 +7,8 @@ import { httpJson } from '../http.js';
 import { cacheGet, cacheSet } from './signals/cache.js';
 import { MARKETING_TOOLS } from './signals/tags.js';
 import { fillHq, fillRecency } from './hq.js';
+import { allowSpend, claudeCost, getPaidSettings, paidCacheGet, paidCacheSet, recordSpend } from '../paid/index.js';
+import { whyFitGate } from '../paid/gate.js';
 
 /** All weights and thresholds in one place. Positive = better fit for Nick. */
 export const WEIGHTS = {
@@ -214,8 +216,10 @@ export const llmUsage = () => ({ ...llm });
 async function claudeWhyFit(f) {
   if (!config.anthropicKey || llm.disabled) return null;
   const key = crypto.createHash('sha1').update(`v2|${JSON.stringify(f)}`).digest('hex'); // bump v when the prompt changes
-  const hit = cacheGet('whyfit', key, 90);
-  if (hit !== undefined) return hit;
+  const hit = (await paidCacheGet('claude-whyfit', key, 90)) ?? cacheGet('whyfit', key, 90);
+  if (hit !== undefined && hit !== null) return hit;
+  const allow = await allowSpend('claude');
+  if (!allow.ok) return null;
   const prompt = `You help a sales rep who sells Google Ads, AI-SEO and lead-generation services to small private/hard-money lenders.
 Write ONE sentence (max 35 words) the rep can say on a cold call explaining why this lender would benefit. The lender's customers are real-estate investors and borrowers looking for loans (never call them "lenders"). Use ONLY the facts below. Do not add any number, name, place or claim that is not in the facts. Plain English, no emojis, no quotes, no hype words.
 
@@ -231,6 +235,8 @@ Reply with the sentence only.`;
     llm.calls += 1;
     llm.inTokens += d.usage?.input_tokens || 0;
     llm.outTokens += d.usage?.output_tokens || 0;
+    const cost = claudeCost(d.usage);
+    recordSpend('claude', { calls: 1, costUsd: cost });
     if (d.stop_reason === 'refusal') return null;
     const text = (d.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(' ').replace(/\s+/g, ' ').trim().replace(/^["']|["']$/g, '');
     if (!text) return null;
@@ -238,7 +244,7 @@ Reply with the sentence only.`;
     const factStr = JSON.stringify(f);
     const nums = text.match(/\d[\d,.]*/g) || [];
     if (nums.some((n) => !factStr.includes(n.replace(/[.,]$/, '')))) return null;
-    return cacheSet('whyfit', key, text);
+    return paidCacheSet('claude-whyfit', key, text, cost);
   } catch (e) {
     if (/HTTP (400|401|403)/.test(e.message) && /credit|auth|key|permission|billing/i.test(e.message)) llm.disabled = 'auth/billing';
     return null;
@@ -247,7 +253,8 @@ Reply with the sentence only.`;
 
 /**
  * scoreLender(lender, opts?) -> same lender with lender.score = { grade, points, reasons, whyFit, caps }.
- * opts: { llm?: boolean (default true) }
+ * opts: { llm?: boolean (default true), whyFit?: boolean (false = template sentence only; the pipeline's first score) }
+ * Claude writes the sentence only for the grades set on the Paid APIs page (default A and B).
  */
 import { trace, clearTrace, TOOLS } from './trace.js';
 import { buildPitch } from './pitch.js';
@@ -256,7 +263,8 @@ export async function scoreLender(lender, opts = {}) {
   fillHq(lender); fillRecency(lender);
   const r = computeScore(lender, opts.weights || WEIGHTS);
   let whyFit = null; let whySource = null;
-  if (r.grade !== 'C' && opts.llm !== false) { whyFit = await claudeWhyFit(r.facts); whySource = whyFit ? 'claude' : null; }
+  if (r.grade !== 'C' && opts.llm !== false && opts.whyFit !== false && config.anthropicKey
+    && whyFitGate(r.grade, (await getPaidSettings()).claude)) { whyFit = await claudeWhyFit(r.facts); whySource = whyFit ? 'claude' : null; }
   if (!whyFit) { whyFit = templateWhyFit(r.facts, r.grade); whySource = whyFit ? 'template' : null; }
   lender.score = { grade: r.grade, points: r.points, reasons: [...r.reasons, ...r.caps.map((c) => `C: ${c}`), ...(r.grade === 'B' && r.notA.length ? [`not A: ${r.notA.join('; ')}`] : [])], whyFit, whySource, caps: r.caps };
   lender.stages = { ...(lender.stages || {}), score: new Date().toISOString() };

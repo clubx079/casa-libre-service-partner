@@ -1,9 +1,10 @@
-// DataForSEO Labs: parsing, evidence text, config/budget guards (fake fetch, no network).
+// DataForSEO Labs: parsing, evidence text, config guard and the paid limits (fake fetch, no network).
 import { describe, it, expect, beforeEach } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 process.env.LENDER_CACHE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'cache', `test-dfs-${process.pid}`);
-const { parseDataForSeo, dataForSeoEvidence, lookupDataForSeo, resetDataForSeoSpend } = await import('../../src/lender/signals/dataforseo.js');
+const { parseDataForSeo, dataForSeoEvidence, lookupDataForSeo } = await import('../../src/lender/signals/dataforseo.js');
+const { _resetPaid } = await import('../../src/paid/index.js');
 
 const overview = (paidCount = 0) => ({ tasks: [{ status_code: 20000, cost: 0.01212, result: [{ items: [{ metrics: {
   organic: { pos_1: 1, pos_2_3: 0, pos_4_10: 1, etv: 46.9, count: 35, estimated_paid_traffic_cost: 797.4 },
@@ -14,7 +15,7 @@ const ranked = { tasks: [{ status_code: 20000, cost: 0.0126, result: [{ items: [
 ] }] }] };
 
 describe('DataForSEO', () => {
-  beforeEach(() => resetDataForSeoSpend());
+  beforeEach(() => _resetPaid({ settings: { dataforseo: { dailyLimit: 0.03, monthlyLimit: 10 } } }));
   it('turns the two Labs answers into traffic, ads and top keywords', () => {
     const d = parseDataForSeo(overview(), ranked);
     expect(d).toMatchObject({ ok: true, organicTraffic: 47, organicKeywords: 35, top10Keywords: 2, trafficValueUsd: 797, paidKeywords: 0, runningGoogleAds: false });
@@ -25,17 +26,17 @@ describe('DataForSEO', () => {
   it('reports a failed task instead of numbers', () => {
     expect(parseDataForSeo({ tasks: [{ status_code: 40200, status_message: 'Payment Required.' }] }, null)).toEqual({ ok: false, error: 'Payment Required.' });
   });
-  it('skips cleanly without credentials and stops at the spend cap', async () => {
+  it('skips cleanly without credentials, stops at the daily limit and never buys a domain twice', async () => {
     expect(await lookupDataForSeo('x.com', { env: {} })).toMatchObject({ ok: false, skipped: expect.stringMatching(/not configured/) });
     let calls = 0;
     const fetchImpl = async (url) => { calls++; return { json: async () => (/ranked_keywords/.test(url) ? ranked : overview()) }; };
     const env = { DATAFORSEO_LOGIN: 'l', DATAFORSEO_PASSWORD: 'p' };
-    const a = await lookupDataForSeo(`a-${process.pid}.com`, { env, fetchImpl, budgetUsd: 0.03 });
+    const a = await lookupDataForSeo(`a-${process.pid}.com`, { env, fetchImpl });
     expect(a).toMatchObject({ ok: true, organicTraffic: 47 });
-    const b = await lookupDataForSeo(`b-${process.pid}.com`, { env, fetchImpl, budgetUsd: 0.03 });
-    expect(b).toMatchObject({ ok: false, skipped: expect.stringMatching(/spend cap/) });
+    const b = await lookupDataForSeo(`b-${process.pid}.com`, { env, fetchImpl });
+    expect(b).toMatchObject({ ok: false, skipped: expect.stringMatching(/daily limit reached/) });
     expect(calls).toBe(2);
-    expect(await lookupDataForSeo(`a-${process.pid}.com`, { env, fetchImpl, budgetUsd: 0.03 })).toMatchObject({ ok: true }); // cached, no new call
+    expect(await lookupDataForSeo(`a-${process.pid}.com`, { env, fetchImpl })).toMatchObject({ ok: true }); // cached, no new call
     expect(calls).toBe(2);
   });
 });

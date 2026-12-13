@@ -344,6 +344,7 @@ function lenderStats(state, stage, t0) {
     gradeB: kept.filter((l) => l.score?.grade === 'B').length,
     gradeC: kept.filter((l) => l.score?.grade === 'C').length,
     withDecisionMaker: kept.filter((l) => l.decisionMaker).length,
+    spend: state?.spend || null, // paid API use of this run (src/paid)
     rssMb: rssMb(),
     stage, startedAt: new Date(t0).toISOString(), elapsedMs: Date.now() - t0,
   };
@@ -376,6 +377,11 @@ async function runLenderJob(job) {
       const rows = await db.enrichRows(job.workspaceUuid);
       const picked = seedsFromRows(rows, o.enrich);
       seedLenders = picked.seeds; baseline = picked.baseline;
+      try {
+        const { seedPaidFromLeads } = await import('./lender/paidSignals.js');
+        const n = await seedPaidFromLeads(picked.seeds);
+        if (n) log(`re-enrich: ${n} owner emails already checked, not paid for again`);
+      } catch (err) { log(`re-enrich: saved email checks not loaded: ${err.message}`); }
       const e = o.enrich;
       log(`re-enrich: ${picked.seeds.length} of ${rows.length} leads picked (grades ${e.grades.join('/')}${e.runs ? `, runs ${e.runs}*` : ''}${e.missing.length ? `, missing ${e.missing.join('/')}` : ''}, not enriched in the last ${e.staleDays} days, limit ${e.limit})`);
       if (!seedLenders.length) {
