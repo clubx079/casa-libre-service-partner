@@ -44,7 +44,7 @@ function Days({ days, unit }) {
 const GRADE_OPTIONS = [['A'], ['A', 'B']]
 const gradeLabel = (g) => (g.length === 1 ? 'Grade A only' : 'Grades A and B')
 
-function ProviderCard({ id, meta, settings, usage, hasKey, onSave }) {
+function ProviderCard({ id, meta, settings, usage, hasKey, onSave, canEdit = true }) {
   const [f, setF] = useState(() => ({ ...settings }))
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState(null)
@@ -118,7 +118,8 @@ function ProviderCard({ id, meta, settings, usage, hasKey, onSave }) {
             </Field>
           )}
           <div className="flex flex-wrap items-center gap-3">
-            <Button variant="primary" loading={busy} onClick={save}>Save</Button>
+            {canEdit ? <Button variant="primary" loading={busy} onClick={save}>Save</Button>
+              : <span className="text-[12px] text-muted">Only the workspace owner can change these limits.</span>}
             {settings.updatedAt && <span className="text-[11px] text-muted">Last changed {dateTime(settings.updatedAt)}{settings.updatedBy ? ` by ${settings.updatedBy}` : ''}</span>}
           </div>
           {msg && <p role={msg.ok ? 'status' : 'alert'} className={`text-[12px] ${msg.ok ? 'text-ok' : 'text-bad'}`}>{msg.text}</p>}
@@ -128,7 +129,7 @@ function ProviderCard({ id, meta, settings, usage, hasKey, onSave }) {
   )
 }
 
-export default function PaidApis({ api, onAuthError, initial = null }) {
+export default function PaidApis({ api, onAuthError, initial = null, title = 'Paid APIs', canEdit = true }) {
   const [data, setData] = useState(initial)
   const [error, setError] = useState(null)
   const load = useCallback(() => {
@@ -140,7 +141,7 @@ export default function PaidApis({ api, onAuthError, initial = null }) {
   const monthTotal = data ? Object.entries(data.usage.providers).filter(([p]) => data.providers[p].unit === 'usd').reduce((t, [, u]) => t + u.month.costUsd, 0) : 0
 
   return (
-    <Page title="Paid APIs" subtitle="Daily and monthly limits for every paid service, and which leads may use them. Applies to all workspaces.">
+    <Page title={title} subtitle={title === 'Paid APIs' ? 'Daily and monthly limits for every paid service, and which leads may use them. Applies to all workspaces.' : 'Paid APIs: daily and monthly limits for every paid service, and which leads may use them. Applies to all workspaces.'}>
       {error && <ErrorBanner>{error}</ErrorBanner>}
       {data && (!data.db.configured || data.db.error) && (
         <ErrorBanner>
@@ -164,7 +165,7 @@ export default function PaidApis({ api, onAuthError, initial = null }) {
       {!data && !error && <p className="text-[12px] text-muted">Loading…</p>}
       {data && Object.keys(data.providers).map((id) => (
         <ProviderCard key={id} id={id} meta={data.providers[id]} settings={data.settings[id]} usage={data.usage.providers[id]}
-          hasKey={data.keys[id]} onSave={onSave} />
+          hasKey={data.keys[id]} onSave={onSave} canEdit={canEdit} />
       ))}
     </Page>
   )

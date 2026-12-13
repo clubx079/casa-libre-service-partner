@@ -52,6 +52,9 @@ export function workspaceApi(uuid, token) {
   const r = (path, opts) => request(`${base}${path}`, { ...opts, token })
   return {
     info: () => r(''),
+    // Paid APIs limits (Settings page). Same data as the admin portal; only owners can save.
+    paidApis: () => r('/paid-apis'),
+    savePaidApi: (provider, body) => r(`/paid-apis/${provider}`, { method: 'PUT', body }),
     // Email Campaigns Tool: inbox warm-up and health from Instantly (warm-up only)
     instantly: (refresh) => r(`/email/instantly${refresh ? '?refresh=1' : ''}`),
     instantlyVitals: (refresh) => r(`/email/instantly/vitals${refresh ? '?refresh=1' : ''}`, { method: 'POST' }),

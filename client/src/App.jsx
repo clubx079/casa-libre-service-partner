@@ -211,6 +211,7 @@ function WorkspaceArea({ uuid, path }) {
     { key: 'lender-leads', href: `${base}/lender-leads`, label: 'Lender leads', icon: Contact },
     { key: 'lenders', href: `${base}/lenders`, label: 'Lender runs', icon: Landmark },
     { key: 'users', href: `${base}/users`, label: 'Users', icon: UsersIcon },
+    { key: 'settings', href: `${base}/settings`, label: 'Settings', icon: Settings2 },
   ]
 
   const header = info && (
@@ -235,6 +236,7 @@ function WorkspaceArea({ uuid, path }) {
             : page === 'users' ? <Users {...props} />
               : page === 'lenders' ? <Lenders {...props} />
               : page === 'lender-leads' ? <LenderLeads {...props} />
+              : page === 'settings' ? <PaidApis api={api} title="Settings" canEdit={auth.kind === 'admin' || auth.role === 'owner' || info?.me?.role === 'owner'} />
               : <NewSearch {...props} />}
     </Shell>
   )

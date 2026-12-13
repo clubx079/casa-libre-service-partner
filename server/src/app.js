@@ -175,13 +175,7 @@ export function createApp() {
 
   // ---------- admin portal ----------
 
-  const admin = express.Router();
-  admin.use(requireAdmin);
-
-  admin.get('/system', (_req, res) => res.json({ capabilities: caps(), quotaTimeZone: config.quotaTimeZone }));
-
-  // Paid APIs: daily / monthly limits per provider, the "good lead" rules, and what was spent (src/paid).
-  admin.get('/paid-apis', wrap(async (_req, res) => {
+  const paidApisGet = wrap(async (_req, res) => {
     const p = await import('./paid/index.js');
     const [settings, usage] = await Promise.all([p.getPaidSettings({ fresh: true }), p.paidUsageReport()]);
     res.json({
@@ -190,15 +184,25 @@ export function createApp() {
       db: { configured: p.paidDbConfigured(), error: p.paidDbError() },
       timeZone: process.env.QUOTA_TIME_ZONE || 'Europe/Berlin',
     });
-  }));
-  admin.put('/paid-apis/:provider', wrap(async (req, res) => {
+  });
+  const paidApisPut = wrap(async (req, res) => {
     const p = await import('./paid/index.js');
     if (!p.PROVIDERS[req.params.provider]) return res.status(404).json({ error: 'Unknown provider' });
     try {
       const saved = await p.savePaidSettings(req.params.provider, req.body || {}, req.who?.email || 'admin');
       res.json({ settings: saved });
     } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
-  }));
+  });
+
+  const admin = express.Router();
+  admin.use(requireAdmin);
+
+  admin.get('/system', (_req, res) => res.json({ capabilities: caps(), quotaTimeZone: config.quotaTimeZone }));
+
+  // Paid APIs: daily / monthly limits per provider, the "good lead" rules, and what was spent (src/paid).
+  // Shown in the admin portal and in each workspace under Settings (members read, owners and super admins edit).
+  admin.get('/paid-apis', paidApisGet);
+  admin.put('/paid-apis/:provider', paidApisPut);
 
   admin.get('/workspaces', wrap(async (_req, res) => {
     const list = await col('workspaces').find().sort({ createdAt: -1 }).toArray();
@@ -551,6 +555,9 @@ export function createApp() {
   }));
 
   // Users of this workspace
+  ws.get('/paid-apis', paidApisGet);
+  ws.put('/paid-apis/:provider', requireOwner, paidApisPut);
+
   ws.get('/users', wrap(async (req, res) => {
     const users = await col('users').find({ workspaceUuid: req.workspace.uuid }).sort({ createdAt: 1 }).toArray();
     res.json(users.map(userOut));
