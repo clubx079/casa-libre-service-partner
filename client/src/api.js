@@ -50,6 +50,12 @@ export function workspaceApi(uuid, token) {
   const r = (path, opts) => request(`${base}${path}`, { ...opts, token })
   return {
     info: () => r(''),
+    // Email Campaigns Tool: inbox warm-up and health from Instantly (warm-up only)
+    instantly: (refresh) => r(`/email/instantly${refresh ? '?refresh=1' : ''}`),
+    instantlyVitals: (refresh) => r(`/email/instantly/vitals${refresh ? '?refresh=1' : ''}`, { method: 'POST' }),
+    instantlyWarmup: (emails, on) => r('/email/instantly/warmup', { method: 'POST', body: { emails, on } }),
+    instantlySettings: (emails, settings) => r('/email/instantly/settings', { method: 'POST', body: { emails, settings } }),
+    instantlyAction: (email, action) => r(`/email/instantly/accounts/${encodeURIComponent(email)}/${action}`, { method: 'POST' }),
     jobs: () => r('/jobs'),
     job: (id) => r(`/jobs/${id}`),
     leads: (id) => r(`/jobs/${id}/leads`),

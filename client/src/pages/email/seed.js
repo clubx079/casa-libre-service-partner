@@ -50,23 +50,7 @@ export function seedState() {
   const created = now()
   return {
     version: 1,
-    inboxes: [
-      {
-        id: 'inb-camila',
-        email: 'camila@casalibreinmuebles.com',
-        domain: 'casalibreinmuebles.com',
-        provider: 'Google Workspace',
-        status: 'signin',
-        note: 'Instantly connection blocked: the Workspace admin must mark Instantly as Trusted (Admin console > Security > API controls)',
-        warmup: 'pending',
-        rampStage: 'week1',
-        dailyLimit: 10,
-        sentToday: 0,
-        bounces: 0,
-        lastChecked: null,
-        createdAt: created,
-      },
-    ],
+    inboxes: [], // live from Instantly now (pages/email/instantly.jsx)
     domains: [
       {
         id: 'dom-casalibreinmuebles',

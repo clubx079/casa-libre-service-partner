@@ -12,6 +12,7 @@ import { cancelJob, cancelWorkspaceJobs, createJob, createLenderJob, DEFAULT_OPT
 import { llmState } from './enrich/people.js';
 import { freeSearchAvailable } from './searchHelper.js';
 import { toCsv } from './csv.js';
+import { instantlyRouter } from './instantly/routes.js';
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const caps = () => capabilities({ llmDisabledReason: llmState.disabledReason, freeSearch: freeSearchAvailable() });
@@ -567,6 +568,9 @@ export function createApp() {
     await col('users').deleteOne({ id: user.id });
     res.json({ ok: true });
   }));
+
+  // Email Campaigns Tool: inbox warm-up and health from Instantly (warm-up only; see src/instantly/routes.js)
+  ws.use('/email/instantly', instantlyRouter());
 
   app.use('/api/workspaces/:uuid', ws);
 

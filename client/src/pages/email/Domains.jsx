@@ -1,17 +1,47 @@
-import { useState } from 'react'
-import { Globe, Plus } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Globe, Plus, RefreshCw } from 'lucide-react'
 import { Badge, Button, Card, Empty, Field, Modal, Page, inputClass } from '../../ui.jsx'
-import { num } from '../../format.js'
+import { dateTime, num } from '../../format.js'
 import { TARGET, isProtectedDomain } from './seed.js'
 import { dropItem, newId, patchItem } from './store.js'
 import { DnsStatus, Progress, TableCard } from './shared.jsx'
 import { cellClass, DNS_STATES, pauseDomain, pctText, removeClass, resumeDomain, rowClass } from './model.js'
 
 
-export default function Domains({ state, update }) {
+export default function Domains({ state, update, api, canEdit, live }) {
   const [editing, setEditing] = useState(null)
-  const { domains, inboxes, rules } = state
-  const perDomain = (name) => inboxes.filter((i) => i.domain === name).length
+  const { domains, rules } = state
+  // Inboxes per domain come live from Instantly.
+  const accounts = live?.data?.accounts || []
+  const perDomain = (name) => accounts.filter((a) => a.domain === name).length
+  const warmingOn = (name) => accounts.filter((a) => a.domain === name && a.warmup.on).length
+
+  // DNS (MX / SPF / DKIM / DMARC) checked live by Instantly, cached 15 minutes on our server.
+  const [vitals, setVitals] = useState(null)
+  const [checking, setChecking] = useState(false)
+  const [dnsError, setDnsError] = useState(null)
+  const [busy, setBusy] = useState(null)
+  const checkDns = async (force) => {
+    if (!api?.instantlyVitals) return
+    setChecking(true); setDnsError(null)
+    try { setVitals(await api.instantlyVitals(force)) } catch (e) { setDnsError(e.message) } finally { setChecking(false) }
+  }
+  const configured = Boolean(live?.data?.configured)
+  useEffect(() => { if (configured && accounts.length && !vitals) checkDns(false) }, [configured, accounts.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  const dnsOf = (name) => vitals?.domains?.[name] || null
+
+  // Pausing a domain also pauses its inboxes in Instantly (warm-up stops); resuming resumes them.
+  const pauseLive = async (name, pause) => {
+    const list = accounts.filter((a) => a.domain === name && (pause ? a.status.code !== 2 : a.status.code === 2))
+    if (!list.length || !canEdit) return true
+    if (!confirm(`${pause ? 'Pause' : 'Resume'} these inboxes in Instantly too?\n${list.map((a) => a.email).join('\n')}`)) return false
+    setBusy(name)
+    try {
+      for (const a of list) await api.instantlyAction(a.email, pause ? 'pause' : 'resume')
+      await live.reload(true)
+      return true
+    } catch (e) { setDnsError(e.message); return false } finally { setBusy(null) }
+  }
 
   const cycle = (d, key) => {
     const next = DNS_STATES[(DNS_STATES.indexOf(d[key]) + 1) % DNS_STATES.length]
@@ -34,7 +64,7 @@ export default function Domains({ state, update }) {
       <Card title="Target setup" note={`${TARGET.domains} outreach domains x ${TARGET.inboxesPerDomain} inboxes`}>
         <div className="grid gap-4 sm:grid-cols-2">
           <Progress label="Outreach domains" value={domains.length} max={TARGET.domains} />
-          <Progress label="Inboxes" value={inboxes.length} max={TARGET.domains * TARGET.inboxesPerDomain} />
+          <Progress label="Inboxes" value={accounts.length} max={TARGET.domains * TARGET.inboxesPerDomain} />
         </div>
         <p className="mt-3 text-[12px] text-secondary">
           Outreach domains must never be Casa-Libre's main domains. If an outreach domain gets a bad reputation, the main site
@@ -42,8 +72,16 @@ export default function Domains({ state, update }) {
         </p>
       </Card>
 
-      <TableCard minWidth={920}
-        head={['Domain', 'SPF', 'DKIM', 'DMARC', ['Inboxes', true], ['Spam rate', true], 'Status', ['Actions', true]]}
+      {configured && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+          <span>{vitals?.checkedAt ? `DNS checked by Instantly ${dateTime(vitals.checkedAt)}` : checking ? 'Checking DNS with Instantly…' : 'DNS not checked yet'}</span>
+          <Button variant="small" loading={checking} onClick={() => checkDns(true)}><RefreshCw size={12} aria-hidden /> Check DNS now</Button>
+          {dnsError && <span role="alert" className="text-bad">{dnsError}</span>}
+        </div>
+      )}
+
+      <TableCard minWidth={980}
+        head={['Domain', 'MX', 'SPF', 'DKIM', 'DMARC', ['Inboxes', true], ['Spam rate', true], 'Status', ['Actions', true]]}
         empty={domains.length === 0 && (
           <Empty icon={Globe} title="No outreach domains yet" hint={`Add the ${TARGET.domains} domains bought for outreach.`}
             action={<Button variant="primary" onClick={() => setEditing({})}>Add domain</Button>} />
@@ -57,15 +95,23 @@ export default function Domains({ state, update }) {
                 <div className="font-mono text-[12px] font-medium text-ink">{d.name}</div>
                 {d.note && <div className="text-[11px] text-muted">{d.note}</div>}
               </td>
-              {['spf', 'dkim', 'dmarc'].map((k) => (
-                <td key={k} className={cellClass}>
-                  <button type="button" onClick={() => cycle(d, k)} title="Click to change: unknown, OK, missing">
-                    <DnsStatus state={d[k]} />
-                  </button>
-                </td>
-              ))}
+              {['mx', 'spf', 'dkim', 'dmarc'].map((k) => {
+                const liveDns = dnsOf(d.name)
+                return (
+                  <td key={k} className={cellClass}>
+                    {liveDns ? <span title="Checked live by Instantly"><DnsStatus state={liveDns[k]} /></span>
+                      : k === 'mx' ? <DnsStatus state="unknown" />
+                        : (
+                          <button type="button" onClick={() => cycle(d, k)} title="No inbox in Instantly yet: click to set by hand (unknown, OK, missing)">
+                            <DnsStatus state={d[k]} />
+                          </button>
+                        )}
+                  </td>
+                )
+              })}
               <td className={`${cellClass} text-right font-mono text-xs`}>
                 <span className={n < TARGET.inboxesPerDomain ? 'text-warn' : ''}>{n}</span> <span className="text-muted">/ {TARGET.inboxesPerDomain}</span>
+                {n > 0 && <div className="text-[10px] font-normal text-muted">{warmingOn(d.name)} warming</div>}
               </td>
               <td className={`${cellClass} text-right font-mono text-xs ${over ? 'font-semibold text-bad' : ''}`}>
                 {pctText(d.spamRate)}
@@ -78,8 +124,8 @@ export default function Domains({ state, update }) {
                 <div className="flex justify-end gap-1.5">
                   <Button variant="small" onClick={() => setEditing(d)}>Edit</Button>
                   {d.status === 'paused'
-                    ? <Button variant="small" onClick={() => update((st) => resumeDomain(st, d.name))}>Resume</Button>
-                    : <Button variant="small" onClick={() => update((st) => pauseDomain(st, d.name))} title="Also pauses its inboxes">Pause</Button>}
+                    ? <Button variant="small" loading={busy === d.name} onClick={async () => { if (await pauseLive(d.name, false)) update((st) => resumeDomain(st, d.name)) }}>Resume</Button>
+                    : <Button variant="small" loading={busy === d.name} onClick={async () => { if (await pauseLive(d.name, true)) update((st) => pauseDomain(st, d.name)) }} title="Also pauses its inboxes in Instantly">Pause</Button>}
                   <Button variant="small" className={removeClass} onClick={() => remove(d)}>Remove</Button>
                 </div>
               </td>

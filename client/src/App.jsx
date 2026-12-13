@@ -225,7 +225,7 @@ function WorkspaceArea({ uuid, path }) {
       footer={<AccountFooter email={auth.email} role={role} onLogout={logout}
         extra={auth.kind === 'admin' && <a href="/admin/workspaces" className="mb-1 block rounded-input px-3.5 py-2 text-[12px] font-medium text-ink/60 underline underline-offset-2 hover:bg-ink/5">← Back to admin portal</a>} />}>
       {error && <div className="mb-5"><ErrorBanner>{error}</ErrorBanner></div>}
-      {product === 'email' ? (!denied && <EmailPages uuid={uuid} base={base} path={path} />)
+      {product === 'email' ? (!denied && <EmailPages uuid={uuid} base={base} path={path} api={api} canEdit={auth.kind === 'admin' || auth.role === 'owner' || info?.me?.role === 'owner'} />)
         : !info ? (!error && <p className="text-[12px] text-muted">Loading…</p>)
         : job ? <JobDetail key={job.id} id={job.id} {...props} />
           : page === 'searches' ? <Searches {...props} />
