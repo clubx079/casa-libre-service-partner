@@ -5,6 +5,7 @@ import { dateTime, num } from '../../format.js'
 import { TARGET, isProtectedDomain } from './seed.js'
 import { dropItem, newId, patchItem } from './store.js'
 import { DnsStatus, Progress, TableCard } from './shared.jsx'
+import { HealthRing } from './instantly.jsx'
 import { cellClass, DNS_STATES, pauseDomain, pctText, removeClass, resumeDomain, rowClass } from './model.js'
 
 
@@ -15,6 +16,7 @@ export default function Domains({ state, update, api, canEdit, live }) {
   const accounts = live?.data?.accounts || []
   const perDomain = (name) => accounts.filter((a) => a.domain === name).length
   const warmingOn = (name) => accounts.filter((a) => a.domain === name && a.warmup.on).length
+  const healthOf = (name) => live?.data?.summary?.byDomain?.[name] || null
 
   // DNS (MX / SPF / DKIM / DMARC) checked live by Instantly, cached 15 minutes on our server.
   const [vitals, setVitals] = useState(null)
@@ -81,7 +83,7 @@ export default function Domains({ state, update, api, canEdit, live }) {
       )}
 
       <TableCard minWidth={980}
-        head={['Domain', 'MX', 'SPF', 'DKIM', 'DMARC', ['Inboxes', true], ['Spam rate', true], 'Status', ['Actions', true]]}
+        head={['Domain', 'MX', 'SPF', 'DKIM', 'DMARC', ['Inboxes', true], 'Health', 'Status', ['Actions', true]]}
         empty={domains.length === 0 && (
           <Empty icon={Globe} title="No outreach domains yet" hint={`Add the ${TARGET.domains} domains bought for outreach.`}
             action={<Button variant="primary" onClick={() => setEditing({})}>Add domain</Button>} />
@@ -113,10 +115,7 @@ export default function Domains({ state, update, api, canEdit, live }) {
                 <span className={n < TARGET.inboxesPerDomain ? 'text-warn' : ''}>{n}</span> <span className="text-muted">/ {TARGET.inboxesPerDomain}</span>
                 {n > 0 && <div className="text-[10px] font-normal text-muted">{warmingOn(d.name)} warming</div>}
               </td>
-              <td className={`${cellClass} text-right font-mono text-xs ${over ? 'font-semibold text-bad' : ''}`}>
-                {pctText(d.spamRate)}
-                {d.spamCheckedOn && <div className="text-[10px] font-normal text-muted">{d.spamCheckedOn}</div>}
-              </td>
+              <td className={cellClass}><DomainHealth h={healthOf(d.name)} spamRate={d.spamRate} spamCheckedOn={d.spamCheckedOn} over={over} limit={rules.spamPausePct} /></td>
               <td className={cellClass}>
                 <Badge tone={d.status === 'paused' ? 'warn' : 'ok'}>{d.status === 'paused' ? 'Paused' : 'Active'}</Badge>
               </td>
@@ -134,7 +133,9 @@ export default function Domains({ state, update, api, canEdit, live }) {
         })}
       </TableCard>
       <p className="text-[10px] text-muted">
-        {num(domains.length)} domains · pausing a domain also pauses its inboxes · a domain above {rules.spamPausePct}% spam is paused
+        {num(domains.length)} domains · Health = Instantly's warm-up health score of the domain's inboxes (share of warm-up emails that
+        landed in the inbox, last 7 days), aim for 90%+ before any sending · pausing a domain also pauses its inboxes · a domain above
+        {' '}{rules.spamPausePct}% Gmail spam (Postmaster) is paused
       </p>
 
       {editing && <DomainForm domain={editing} domains={domains} onSave={save} onClose={() => setEditing(null)} />}
@@ -182,5 +183,43 @@ function DomainForm({ domain, domains, onSave, onClose }) {
         </div>
       </form>
     </Modal>
+  )
+}
+
+
+/** Health column: ring with the domain's warm-up health from Instantly, plus last-7-day inbox and spam counts. */
+function DomainHealth({ h, spamRate, spamCheckedOn, over, limit }) {
+  const gmail = spamRate == null || spamRate === '' ? null : Number(spamRate)
+  let score = null, empty = '—', line1 = 'No inboxes in Instantly', line2 = null
+  if (h) {
+    const s7 = h.last7
+    if (h.state === 'scored') {
+      score = h.score
+      line1 = `${num(s7.inbox)} inbox · ${num(s7.spam)} spam`
+      line2 = h.lowest ? `${h.lowest.email.split('@')[0]}@ at ${h.lowest.score}%`
+        : s7.sent < 20 ? `Early: ${num(s7.sent)} email${s7.sent === 1 ? '' : 's'} so far`
+          : h.score >= 90 ? 'Healthy' : 'Below the 90% goal'
+    } else if (h.state === 'starting') {
+      line1 = h.days ? `Warming up · day ${h.days}` : 'Warming up'
+      line2 = 'Score after first emails'
+    } else {
+      line1 = 'Warm-up off'
+    }
+    if (h.problems) line2 = `${h.problems} inbox${h.problems === 1 ? '' : 'es'} with a problem`
+  }
+  const tip = [
+    'Instantly warm-up health: share of warm-up emails that landed in the inbox, last 7 days (weighted by inbox).',
+    h ? `Last 7 days: ${h.last7.sent} sent, ${h.last7.inbox} inbox, ${h.last7.spam} spam.` : '',
+    gmail != null ? `Gmail spam rate (Postmaster): ${pctText(gmail)}${spamCheckedOn ? `, checked ${spamCheckedOn}` : ''}. Pause limit ${pctText(limit)}.` : '',
+  ].filter(Boolean).join('\n')
+  return (
+    <div className="flex min-w-[170px] items-center gap-2.5" title={tip}>
+      <HealthRing score={score} empty={empty} size={44} />
+      <div className="text-[11px] leading-tight">
+        <div className="font-medium text-ink">{line1}</div>
+        {line2 && <div className={h?.problems ? 'text-bad' : 'text-muted'}>{line2}</div>}
+        {gmail != null && <div className={over ? 'font-semibold text-bad' : 'text-muted'}>Gmail spam {pctText(gmail)}</div>}
+      </div>
+    </div>
   )
 }

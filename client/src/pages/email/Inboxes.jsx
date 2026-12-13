@@ -3,7 +3,6 @@ import { Inbox } from 'lucide-react'
 import { Button, Card, Empty, Page, StatTile } from '../../ui.jsx'
 import { dateTime, num } from '../../format.js'
 import { TableCard } from './shared.jsx'
-import HealthCheck from './HealthCheck.jsx'
 import { cellClass, rowClass } from './model.js'
 import { AccountStatus, InboxDetail, LiveNote, NotConnected, Score, SettingsModal, WarmupBadge, incrementText } from './instantly.jsx'
 
@@ -111,13 +110,12 @@ export default function Inboxes({ state, base, api, canEdit, live }) {
             })}
           </TableCard>
           <p className="text-[10px] text-muted">
-            Health = warm-up emails that landed in the inbox over the last 7 days. Warm up for 2+ weeks and reach 90%+ before campaigns.
+            Health = Instantly's warm-up health score: warm-up emails that landed in the inbox over the last 7 days. Warm up for 2+ weeks and reach 90%+ before campaigns. Health per domain is on the Domains page.
             {!canEdit && ' Only the workspace admin can change warm-up.'} Last update {data.fetchedAt ? dateTime(data.fetchedAt) : '—'}.
           </p>
         </>
       )}
 
-      <HealthCheck state={state} base={base} />
 
       {open && <InboxDetail a={accounts.find((x) => x.email === open.email) || open} canEdit={canEdit} onClose={() => setOpen(null)}
         onSettings={() => { setEditing([open]); setOpen(null) }} />}

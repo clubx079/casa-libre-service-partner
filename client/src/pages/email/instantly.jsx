@@ -59,11 +59,47 @@ export function scoreTone(score) {
   return score >= 90 ? 'ok' : score >= 75 ? 'warn' : 'bad'
 }
 
-/** Health score: share of warm-up emails that landed in the inbox, last 7 days (Instantly). */
+const RING_COLOR = { ok: 'text-ok', warn: 'text-warn', bad: 'text-bad', neutral: 'text-muted' }
+
+/**
+ * Circular health meter (0-100). score null = no score yet: a dashed grey ring with `empty` in the middle.
+ * Green 90+, amber 75-89, red below 75. The faint tick on the ring marks the 90% goal.
+ */
+export function HealthRing({ score, size = 44, empty = '—', title }) {
+  const stroke = size >= 40 ? 5 : 4
+  const r = (size - stroke) / 2
+  const c = 2 * Math.PI * r
+  const has = score != null
+  const pct = has ? Math.max(0, Math.min(100, score)) : 0
+  // 90% goal tick, clockwise from the top.
+  const goal = 0.9 * 2 * Math.PI
+  const tx = size / 2 + r * Math.sin(goal)
+  const ty = size / 2 - r * Math.cos(goal)
+  return (
+    <span className={`relative inline-flex shrink-0 items-center justify-center ${RING_COLOR[scoreTone(has ? score : null)]}`}
+      style={{ width: size, height: size }} title={title} role="img" aria-label={has ? `Health ${score}%` : `Health: ${empty}`}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="absolute inset-0 -rotate-90" aria-hidden>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="currentColor" strokeOpacity={has ? 0.15 : 0.35}
+          strokeWidth={stroke} strokeDasharray={has ? undefined : '3 4'} />
+        {has && pct > 0 && (
+          <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round"
+            strokeDasharray={`${(pct / 100) * c} ${c}`} style={{ transition: 'stroke-dasharray 600ms ease' }} />
+        )}
+      </svg>
+      {has && <span className="absolute h-1.5 w-1.5 rounded-full bg-ink/30" style={{ left: tx - 3, top: ty - 3 }} aria-hidden />}
+      <span className={`relative font-mono font-semibold ${size >= 40 ? 'text-[12px]' : 'text-[10px]'} ${has ? 'text-ink' : 'text-muted'}`}>
+        {has ? score : empty}
+      </span>
+    </span>
+  )
+}
+
+/** Health score of one inbox: Instantly's warm-up health (warm-up emails that landed in the inbox, last 7 days). */
 export function Score({ w }) {
-  if (!w.on && !w.totals.sent) return <span className="text-[11px] text-muted">no data</span>
-  if (!w.totals.sent) return <span className="text-[11px] text-muted">starts after 00:00 UTC</span>
-  return <Badge tone={scoreTone(w.score)} title="Warm-up emails that landed in the inbox, last 7 days. Aim for 90% or more.">{w.score == null ? '—' : `${w.score}%`}</Badge>
+  const title = 'Instantly health score: warm-up emails that landed in the inbox, last 7 days. Aim for 90% or more.'
+  if (!w.on && !w.totals.sent) return <span className="inline-flex items-center gap-2"><HealthRing score={null} size={32} title="Warm-up is off" /><span className="text-[11px] text-muted">off</span></span>
+  if (!w.totals.sent) return <span className="inline-flex items-center gap-2"><HealthRing score={null} size={32} title={title} /><span className="text-[11px] leading-tight text-muted">starts after<br />00:00 UTC</span></span>
+  return <HealthRing score={w.score} size={32} title={title} />
 }
 
 export const incrementText = (inc) => (inc == null ? 'not set' : inc === 'disabled' ? 'full limit from day one' : `+${inc} a day`)

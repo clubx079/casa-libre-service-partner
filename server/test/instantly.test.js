@@ -4,7 +4,7 @@ import { createFakePostgrest } from './helpers/fakePostgrest.js';
 import { config } from '../src/config.js';
 import { connect, disconnect } from '../src/db.js';
 import { createApp, seedAdmin } from '../src/app.js';
-import { shapeAccount, summarizeAccounts, shapeVitals, warmupPatch, toPct, fromPct } from '../src/instantly/view.js';
+import { shapeAccount, summarizeAccounts, domainHealth, shapeVitals, warmupPatch, toPct, fromPct } from '../src/instantly/view.js';
 import { clearInstantlyCache } from '../src/instantly/routes.js';
 
 // ---------- pure helpers ----------
@@ -42,6 +42,23 @@ describe('instantly view helpers', () => {
     const s = summarizeAccounts(list);
     expect(s).toMatchObject({ total: 2, active: 1, paused: 1, warming: 1, warmupOff: 1, avgScore: 94, lowScore: 0, domains: ['other.com', 'outreach.com'] });
     expect(s.last7).toMatchObject({ sent: 6, inbox: 5, spam: 1 });
+    expect(s.byDomain['outreach.com']).toMatchObject({ inboxes: 1, warming: 1, score: 94, state: 'scored', lowest: null });
+    expect(s.byDomain['other.com']).toMatchObject({ inboxes: 1, warming: 0, score: null, state: 'off' });
+  });
+
+  it('prefers the live warm-up analytics score over the lagging account score', () => {
+    const a = shapeAccount({ ...raw, stat_warmup_score: 0 }, { aggregate: { sent: 1, landed_inbox: 1, health_score: 100 } }, now);
+    expect(a.warmup.score).toBe(100);
+    expect(shapeAccount({ ...raw, stat_warmup_score: 77 }, {}, now).warmup.score).toBe(77);
+  });
+
+  it('scores a domain from its inboxes, weighted by warm-up emails sent', () => {
+    const acc = (email, score, sent, on = true) => ({
+      email, domain: 'd.com', status: { code: 1 }, warmup: { on, code: on ? 1 : 0, score, days: 3, totals: { sent }, last7: { sent, inbox: sent, spam: 0 } },
+    });
+    const h = domainHealth([acc('a@d.com', 100, 30), acc('b@d.com', 70, 10)])['d.com'];
+    expect(h).toMatchObject({ score: 93, state: 'scored', inboxes: 2, warming: 2, lowest: { email: 'b@d.com', score: 70 } });
+    expect(domainHealth([acc('a@d.com', 0, 0)])['d.com']).toMatchObject({ score: null, state: 'starting' });
   });
 
   it('shapes the DNS check by domain', () => {

@@ -54,7 +54,8 @@ export function shapeAccount(a, analytics = {}, now = Date.now()) {
     warmup: {
       code: a.warmup_status, tone: wTone, label: wLabel, hint: wHint, on: a.warmup_status === 1,
       startedAt: started, days: started ? Math.max(0, Math.floor((now - Date.parse(started)) / day)) : null,
-      score: num(a.stat_warmup_score) ?? num(agg.health_score),
+      // Live score from warm-up analytics first; the account's stat_warmup_score lags behind (0 after the first emails).
+      score: num(agg.health_score) ?? num(a.stat_warmup_score),
       healthLabel: agg.health_score_label || null,
       totals: { sent: num(agg.sent) || 0, inbox: num(agg.landed_inbox) || 0, spam: num(agg.landed_spam) || 0, received: num(agg.received) || 0 },
       last7: { sent: sum(last7, 'sent'), inbox: sum(last7, 'inbox'), spam: sum(last7, 'spam'), received: sum(last7, 'received') },
@@ -98,7 +99,39 @@ export function summarizeAccounts(accounts) {
     lowScore: scored.filter((a) => a.warmup.score < 90).length,
     last7: { ...s7, inboxPct: s7.sent ? Math.round((1000 * s7.inbox) / (s7.inbox + s7.spam || s7.sent)) / 10 : null },
     domains: [...new Set(accounts.map((a) => a.domain))].sort(),
+    byDomain: domainHealth(accounts),
   };
+}
+
+/**
+ * Health per domain, from Instantly's own warm-up health score of each inbox (stat_warmup_score: share of
+ * warm-up emails that landed in the inbox). The domain score is the average of its inboxes' scores, weighted
+ * by how many warm-up emails each sent in the last 7 days. state: 'none' (no inboxes), 'off' (no warm-up),
+ * 'starting' (warm-up on, nothing sent yet), 'scored'.
+ */
+export function domainHealth(accounts) {
+  const out = {};
+  for (const name of [...new Set(accounts.map((a) => a.domain))]) {
+    const list = accounts.filter((a) => a.domain === name);
+    const s7 = list.reduce((t, a) => ({ sent: t.sent + a.warmup.last7.sent, inbox: t.inbox + a.warmup.last7.inbox, spam: t.spam + a.warmup.last7.spam }), { sent: 0, inbox: 0, spam: 0 });
+    const scored = list.filter((a) => a.warmup.score != null && a.warmup.totals.sent > 0);
+    const weight = (a) => a.warmup.last7.sent || 1;
+    const totalW = scored.reduce((t, a) => t + weight(a), 0);
+    const score = scored.length ? Math.round(scored.reduce((t, a) => t + a.warmup.score * weight(a), 0) / totalW) : null;
+    const warming = list.filter((a) => a.warmup.on).length;
+    const lowest = scored.length ? scored.reduce((m, a) => (a.warmup.score < m.warmup.score ? a : m)) : null;
+    out[name] = {
+      inboxes: list.length,
+      warming,
+      problems: list.filter((a) => Number(a.status.code) < 0 || Number(a.warmup.code) < 0).length,
+      last7: s7,
+      score,
+      state: score != null ? 'scored' : warming ? 'starting' : 'off',
+      lowest: lowest && lowest.warmup.score < 90 ? { email: lowest.email, score: lowest.warmup.score } : null,
+      days: list.reduce((m, a) => Math.max(m, a.warmup.days || 0), 0) || null,
+    };
+  }
+  return out;
 }
 
 /** Instantly's DNS check (accounts/test/vitals) by domain. */
