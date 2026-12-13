@@ -262,6 +262,8 @@ export const CSV_COLUMNS = [
   ['loan_volume_scope', (l) => { const x = loanScale(l); return x ? `${x.loans} loans, ${x.scope || 'all'} (${x.source})` : null; }],
   ['meta_ads_running', (l) => yn(l.signals?.metaAds?.running)],
   ['meta_ads_source', (l) => l.signals?.metaAds?.url],
+  ['meta_pixel', (l) => (l.signals?.tags && typeof l.signals.tags === 'object' ? yn(Boolean(l.signals.tags.metaPixel)) : null)],
+  ['meta_ad_library_url', (l) => metaAdLibraryUrl(l.company)],
   ['google_ads_count', (l) => l.signals?.googleAds?.adActivity?.adsCount ?? (l.signals?.googleAds?.basis === 'transparency_center' ? l.signals.googleAds.adCount : null)],
   ['ad_pixels', (l) => (l.signals?.marketing ? (l.signals.marketing.adPixels || []).join('; ') : null)],
   ['marketing_verdict', (l) => l.signals?.marketing?.verdict],
@@ -407,4 +409,10 @@ export function writeOutputs(runDir, state, { gold } = {}) {
   writeJson(files.json, sorted.map(withoutGuesses));
   writeFileAtomic(files.report, buildReport({ ...state, runDir }, { evalResult }));
   return files;
+}
+
+/** Meta Ad Library search for a company (active US ads), for a person to open; Meta blocks automated reads. */
+export function metaAdLibraryUrl(company) {
+  const q = String(company || '').replace(/\b(LLC|L\.L\.C\.|INC|Inc\.?|Corp\.?|Corporation|Co\.)\s*$/i, '').trim();
+  return q ? `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&search_type=keyword_unordered&q=${encodeURIComponent(q)}` : null;
 }

@@ -29,10 +29,26 @@ export const TOOL_GUIDE = [
   ['DataForSEO', 'monthly visits from Google, keywords, and whether they pay for Google Ads'],
   ['Google Ads Transparency Center', "Google's public record of a company's ads"],
   ['Google Maps profile', 'reviews, rating and address'],
+  ['Meta Pixel check', 'looks for the Facebook ad tracking code on the website (a sign of Facebook / Instagram ads)'],
+  ['Meta Ad Library link', 'one click opens the live search of their Facebook / Instagram ads, to check by hand'],
   ['MillionVerifier', 'checks that an email mailbox really exists'],
   ['Lender directories', 'AAPL, PrivateLenderLink, NMLS, SEC filings'],
   ['Public property records', 'loans the lender actually made'],
 ]
+
+/** Meta Pixel from the website tag scan: true / false, or null when the site code was not checked. */
+export function metaPixelOf(signals) {
+  const t = signals?.tags
+  if (!t || typeof t !== 'object') return null
+  return Boolean(t.metaPixel)
+}
+
+/** Meta Ad Library search (active US ads, all types) for a company name; opened by a person, not the engine. */
+export function adLibraryUrl(company) {
+  const q = String(company || '').replace(/\b(LLC|L\.L\.C\.|INC|Inc\.?|Corp\.?|Corporation|Co\.)\s*$/i, '').trim()
+  if (!q) return null
+  return `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=US&search_type=keyword_unordered&q=${encodeURIComponent(q)}`
+}
 
 /** Engine source ids -> the tool / place in plain words. */
 export function sourceName(src) {
@@ -101,7 +117,7 @@ function rowsFor(lead) {
   const l = lead.data || {}
   const s = l.signals || {}; const c = l.contacts || {}; const o = l.decisionMaker
   const d = s.dataforseo?.ok ? s.dataforseo : null
-  const t = s.traffic || {}; const ads = s.googleAds || {}; const meta = s.metaAds; const m = s.marketing; const g = s.gbp
+  const t = s.traffic || {}; const ads = s.googleAds || {}; const m = s.marketing; const g = s.gbp
   const act = l.activity
   const oe0 = c.owner?.email
   const oe = oe0 && oe0.status !== 'invalid' && (oe0.status === 'verified' || (/^(published|grok_published)/.test(oe0.source || '') && oe0.url)) ? oe0 : null // never show guesses
@@ -169,11 +185,19 @@ function rowsFor(lead) {
       ads.running != null && { tool: 'Google Ads Transparency Center', text: `${ads.adCount != null ? `${n(ads.adCount)} ads on record` : 'checked'}${ads.lastShown ? `, last shown ${ads.lastShown}` : ''}`, url: ads.url },
     ].filter(Boolean),
   })
+  // Meta: Meta's API has no US business ads and its Ad Library blocks automated reads, so the signal is the
+  // Meta Pixel in the website code, plus a one-click Ad Library search a person opens before calling.
+  const pixel = metaPixelOf(s)
+  const libUrl = adLibraryUrl(l.company || lead.company)
   rows.push({
-    key: 'meta_ads', label: 'Facebook / Instagram ads', trace: null,
-    value: meta ? (meta.running ? `Running${meta.count != null ? ` (${meta.count})` : ''}` : 'None active') : null,
-    sources: meta ? [{ tool: 'Grok bot (read the Meta Ad Library page)', text: meta.evidence, url: meta.url }] : [],
-    empty: 'Not available: Meta has no API for US business ads, and its Ad Library website could not be read for this lead.',
+    key: 'meta_ads', label: 'Meta Pixel (Facebook / Instagram ads)', trace: null,
+    value: pixel === true ? 'Yes: Meta Pixel on the website' : pixel === false ? 'No Meta Pixel on the website' : null,
+    badge: pixel === true ? ['warn', 'likely runs Meta ads'] : pixel === false ? ['ok', 'Meta ads unlikely'] : null,
+    sources: [
+      pixel != null && { tool: 'Company website', text: pixel ? 'Meta Pixel (Facebook ad tracking code) found in the website code: they run, or have run, Facebook / Instagram ads' : 'no Meta Pixel in the website code, so Facebook / Instagram ads are unlikely', url: l.website || null },
+      libUrl && { tool: 'Meta Ad Library (open to check now)', text: 'opens the live search of active US ads for this company name', url: libUrl },
+    ].filter(Boolean),
+    empty: 'Website code not checked yet. Use the Meta Ad Library link to check by hand.',
   })
 
   // Traffic: DataForSEO's Google estimate first, then the free signals.

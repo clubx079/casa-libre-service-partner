@@ -26,7 +26,7 @@ describe('sql/006 columns on the row', () => {
     l.contacts = { ...(l.contacts || {}), business: { emails: [], phones: [], whatsapp: [{ value: '+1 305 555 0102', e164: '+13055550102' }] } };
     const row = toLeadRow(l, { workspaceUuid: 'w' });
     expect(row).toMatchObject({ visit_band: 'under 500 (est.)', marketing: 'not marketing', whatsapp: '+13055550102' });
-    expect(EXTRA_LIST_COLUMNS).toEqual(['visit_band', 'marketing', 'whatsapp', 'business_phone', 'business_email', 'business_email_status', 'loan_volume_usd', 'avg_loan_usd']);
+    expect(EXTRA_LIST_COLUMNS).toEqual(['visit_band', 'marketing', 'whatsapp', 'business_phone', 'business_email', 'business_email_status', 'loan_volume_usd', 'avg_loan_usd', 'meta_pixel']);
   });
 });
 

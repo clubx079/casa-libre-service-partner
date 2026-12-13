@@ -15,6 +15,7 @@ export const EXTRA_COLUMN_GROUPS = [
   ['visit_band', 'marketing', 'whatsapp'],
   ['business_phone', 'business_email', 'business_email_status'],
   ['loan_volume_usd', 'avg_loan_usd'],
+  ['meta_pixel'],
 ];
 export const EXTRA_LIST_COLUMNS = EXTRA_COLUMN_GROUPS.flat();
 

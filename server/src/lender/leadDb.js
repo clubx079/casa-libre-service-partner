@@ -108,6 +108,12 @@ export function visitText(l) {
   const b = l.signals?.traffic?.visitBand;
   return b ? `${b} (est.)` : null;
 }
+/** Meta Pixel on the website (from the tag scan): 'yes' / 'no', null when the site code was not checked. */
+export function metaPixelText(l) {
+  const t = l.signals?.tags;
+  if (!t || typeof t !== 'object') return null;
+  return t.metaPixel ? 'yes' : 'no';
+}
 
 export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null, rank = null, now = new Date().toISOString() } = {}) {
   const d = dialerFields(l);
@@ -154,6 +160,7 @@ export function toLeadRow(l, { workspaceUuid = '', jobId = null, runName = null,
     business_email_status: bestBusinessEmail(l)?.status || null,
     loan_volume_usd: loanScale(l)?.totalUsd ?? null,
     avg_loan_usd: loanScale(l)?.avgUsd ?? null,
+    meta_pixel: metaPixelText(l),
     loans: int(l.activity?.loans),
     last_loan: day(l.activity?.lastLoan),
     loans_90d: int(l.activity?.last90),

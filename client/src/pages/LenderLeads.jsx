@@ -6,7 +6,7 @@ import { LIST_FILTERS, SALES_STATUSES, statusInfo, filterLeads, sortLeads, leadK
 import { explainLead, stepCounts } from '../../../server/src/lender/explain.js'
 import { moneyShort } from '../../../server/src/lender/loanScale.js'
 import GrokDiscovery from './GrokDiscovery.jsx'
-import LeadSources, { scrub, sourceName } from './LeadSources.jsx'
+import LeadSources, { scrub, sourceName, metaPixelOf, adLibraryUrl } from './LeadSources.jsx'
 
 // Every lender lead of this workspace (Lead Finder DB): filters, full research per lead with its sources,
 // sales status + call notes, CSV export of the filtered list (engine columns first, then the sales columns).
@@ -111,9 +111,10 @@ const yesNo = (v) => (v === true ? 'yes' : v === false ? 'no' : 'unknown')
 
 // Free traffic + marketing data: Chrome usage bucket, estimated visits band, organic search visibility, ads, pixels,
 // reviews. Every number is shown with where it came from; estimates are labelled as estimates.
-function TrafficMarketing({ s }) {
+function TrafficMarketing({ s, company }) {
   const t = s.traffic || {}; const o = s.organic; const m = s.marketing; const meta = s.metaAds; const aa = s.googleAds?.adActivity; const g = s.gbp; const d = s.dataforseo?.ok ? s.dataforseo : null
-  if (!d && !m && !t.cruxChecked && !t.visitBand && !o && !meta) return null
+  const pixel = metaPixelOf(s); const lib = adLibraryUrl(company)
+  if (!d && !m && !t.cruxChecked && !t.visitBand && !o && !meta && pixel == null) return null
   return (
     <Section title="Traffic and marketing">
       <KV rows={[
@@ -134,7 +135,7 @@ function TrafficMarketing({ s }) {
         ) : (o?.skipped ? `not checked (${o.skipped})` : null)],
         ['Brand search', o?.checked && o.brandFirst != null ? (o.brandFirst ? 'own site comes first for its name' : o.brandRank ? `own site is #${o.brandRank} for its name` : 'own site not in the results for its name') : null],
         ['Google ad activity', aa ? <span key="aa">{aa.adsCount ?? 0} ad(s){aa.firstShown ? `, first shown ${aa.firstShown}` : ''}{aa.lastShown ? `, last shown ${aa.lastShown}` : ''}{aa.daysActive ? `, ${aa.daysActive} days from first to last` : ''} <A href={aa.url}>[Transparency Center]</A></span> : null],
-        ['Meta ads (Facebook / Instagram)', meta ? <span key="ma">{meta.running ? <b>running</b> : 'none active'}{meta.count != null ? ` (${meta.count})` : ''} <span className="text-muted">- {meta.evidence} (Grok bot)</span> <A href={meta.url}>[Ad Library]</A></span> : (m ? 'not checked yet' : null)],
+        ['Meta Pixel (Facebook / Instagram ads)', <span key="ma">{pixel === true ? <><b>likely</b>: Meta Pixel on the website</> : pixel === false ? 'unlikely: no Meta Pixel on the website' : 'website code not checked'} {lib && <A href={lib}>[check in Meta Ad Library]</A>}</span>],
         ['Ad pixels / call tracking', m ? (m.adPixels.length ? m.adPixels.join(', ') : 'none found on the site') : null],
         ['Google reviews', m?.reviews != null ? <span key="rv">{g ? `${m.reviews} reviews` : 'no Google Business Profile found'} {g?.url && <A href={g.url}>[Maps]</A>}</span> : null],
         ['Paid search / social', m ? `search ${yesNo(m.paidSearch)}, social ${yesNo(m.paidSocial)}` : null],
@@ -274,7 +275,7 @@ export function LeadView({ lead, note, setNote, save, saving, err, raw, setRaw }
         ]} />
       </Section>
 
-      <TrafficMarketing s={s} />
+      <TrafficMarketing s={s} company={l.company || lead.company} />
 
       <Section title="Marketing signals">
         <KV rows={[
@@ -494,7 +495,7 @@ export default function LenderLeads({ api }) {
                     <thead className="border-b border-line bg-bone">
                       <tr className="text-[10px] font-semibold uppercase tracking-wider text-muted">
                         {th('complete', 'Data', true)}{th('company', 'Company')}{th('owner', 'Owner')}{th(null, 'Owner phone')}{th(null, 'Business phone')}{th(null, 'Owner email')}{th(null, 'Business email')}
-                        {th(null, 'Ads')}{th(null, 'Traffic')}{th('reviews', 'Reviews', true)}{th('loans', 'Loans', true)}{th('last_loan', 'Last loan')}{th('state', 'HQ')}{th('research', 'Research', true)}{th('status', 'Sales')}
+                        {th(null, 'Google Ads')}{th(null, 'Meta Pixel')}{th(null, 'Traffic')}{th('reviews', 'Reviews', true)}{th('loans', 'Loans', true)}{th('last_loan', 'Last loan')}{th('state', 'HQ')}{th('research', 'Research', true)}{th('status', 'Sales')}
                       </tr>
                     </thead>
                     <tbody>
@@ -510,6 +511,7 @@ export default function LenderLeads({ api }) {
                             <td className="px-3 py-2.5 text-[12px]">{l.owner_email ? <>{l.owner_email}<div><Badge tone={EMAIL_TONE[l.owner_email_status] || 'neutral'}>{emailLabel(l.owner_email_status)}</Badge></div></> : <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5 text-[12px]">{bizEmail(l) ? <>{bizEmail(l)}{l.business_email_status ? <div><Badge tone={EMAIL_TONE[l.business_email_status] || 'neutral'}>{emailLabel(l.business_email_status)}</Badge></div> : null}</> : <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5">{l.google_ads || '-'}</td>
+                            <td className="px-3 py-2.5 text-[12px]" title="Facebook ad tracking code on their website: a sign they run, or ran, Facebook / Instagram ads">{l.meta_pixel === 'yes' ? <Badge tone="warn">yes</Badge> : l.meta_pixel === 'no' ? 'no' : <span className="text-muted">-</span>}</td>
                             <td className="px-3 py-2.5 text-[12px]">{l.traffic_tier ? <Badge tone={TRAFFIC_TONE[l.traffic_tier] || 'neutral'}>{l.traffic_tier}</Badge> : <span className="text-muted">-</span>}{l.visit_band ? <div className="mt-1 whitespace-nowrap font-mono text-[12px] text-ink">{l.visit_band}<span className="font-sans text-[11px] text-muted"> visits/mo</span></div> : null}</td>
                             <td className="px-3 py-2.5 text-right font-mono text-xs">{l.reviews ?? '-'}{l.rating ? <span className="text-muted"> ({l.rating})</span> : null}</td>
                             <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs">{l.loans || ''}{l.avg_loan_usd ? <><div className="font-sans text-[11px] text-ink">avg {moneyShort(Number(l.avg_loan_usd))}</div><div className="font-sans text-[11px] text-muted">{moneyShort(Number(l.loan_volume_usd))} on {Math.round(Number(l.loan_volume_usd) / Number(l.avg_loan_usd))} loans</div></> : null}</td>
