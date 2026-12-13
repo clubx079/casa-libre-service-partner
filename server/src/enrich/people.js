@@ -1,5 +1,6 @@
 import { config } from '../config.js';
 import { httpJson } from '../http.js';
+import { allowSpend, claudeCost, paidCacheGet, paidCacheSet, recordSpend, sha1 } from '../paid/index.js';
 import { looksLikeName, titleRank } from '../extract.js';
 import { freeSearch, freeSearchAvailable } from '../searchHelper.js';
 import { buildQueries, scoreResults, domainLabelOf } from './linkedin.js';
@@ -78,12 +79,21 @@ export async function llmExtractPeople(businessName, texts) {
     }],
   };
   try {
-    const d = await httpJson('https://api.anthropic.com/v1/messages', {
-      method: 'POST', body, timeoutMs: 45000,
-      headers: { 'x-api-key': config.anthropicKey, 'anthropic-version': '2023-06-01' },
-    });
-    const text = d.content?.find((c) => c.type === 'text')?.text || '';
-    const json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+    // Same answer for the same site text: reuse it (90 days). Otherwise obey the Claude limits on the Paid APIs page.
+    const key = sha1(`${businessName}\n${corpus}`);
+    let json = await paidCacheGet('claude-business-people', key, 90);
+    if (json == null) {
+      if (!(await allowSpend('claude')).ok) return [];
+      const d = await httpJson('https://api.anthropic.com/v1/messages', {
+        method: 'POST', body, timeoutMs: 45000,
+        headers: { 'x-api-key': config.anthropicKey, 'anthropic-version': '2023-06-01' },
+      });
+      const cost = claudeCost(d.usage);
+      recordSpend('claude', { calls: 1, costUsd: cost });
+      const text = d.content?.find((c) => c.type === 'text')?.text || '';
+      json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+      await paidCacheSet('claude-business-people', key, json, cost);
+    }
     return (json.people || []).filter((p) => looksLikeName(p.name)).map((p) => {
       const r = titleRank(p.title || '');
       return { name: p.name, title: p.title || '', role: r?.label || null, rank: (r?.rank || 30) + 2, source: 'llm' };

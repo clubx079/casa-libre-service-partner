@@ -6,7 +6,7 @@
 --   paid_api_settings  the limits and lead rules set on the admin "Paid APIs" page (one row per provider)
 
 create table if not exists public.paid_api_cache (
-  provider text not null,          -- claude-type | claude-people | claude-whyfit | dataforseo | millionverifier | mv-domain
+  provider text not null,          -- claude-type | claude-people | claude-business-people | claude-whyfit | dataforseo | millionverifier | mv-domain
   key text not null,               -- domain, email, or a hash of the prompt
   value jsonb not null,
   cost_usd numeric(12,6) not null default 0,
