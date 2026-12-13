@@ -149,7 +149,8 @@ function addPerson(list, person) {
 export async function findWebsitePeople(lender, opts = {}) {
   const site = opts.site || await loadLenderSite(lender, opts);
   // pages: per team page what was read and what the Claude check did (for the research trail).
-  const res = { people: [], site, llmChecked: 0, notes: [], pages: [], jsonLd: [] };
+  // named: people the team page lists without any title (they only back up a person another source names).
+  const res = { people: [], named: [], site, llmChecked: 0, notes: [], pages: [], jsonLd: [] };
   if (!site.home) { res.notes.push(`website: ${site.error || 'not loaded'}`); return res; }
   const company = lender.company || lender.domain || '';
 
@@ -189,7 +190,7 @@ export async function findWebsitePeople(lender, opts = {}) {
     info.people = accepted.filter((p) => p.title).map((p) => `${p.name} (${String(p.title).slice(0, 60)})`);
     info.leaders = accepted.filter((p) => leadershipTitle(p.title)).length;
     for (const p of accepted) {
-      if (!p.title) continue;
+      if (!p.title) { if (!res.named.some((x) => sameFullName(x.name, p.name))) res.named.push({ name: p.name, url: page.url }); continue; }
       added.push(addPerson(res.people, { name: p.name, title: String(p.title).slice(0, 80), url: page.url, method: p.source === 'llm' ? 'team-page+llm' : `team-page:${p.source}` }));
     }
     for (const li of teamLinkedIns($, res.people)) {

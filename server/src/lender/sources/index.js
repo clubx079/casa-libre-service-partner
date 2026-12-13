@@ -369,6 +369,7 @@ export async function discoverLenders(opts = {}) {
 
   const out = [];
   const byDomain = new Map();
+  const noSite = []; // lenders without a website, held back (see below)
   stats.blocked = {}; stats.websiteResolved = 0; stats.websiteMissing = 0; stats.duplicates = 0; stats.excluded = 0; stats.sfraMatched = 0;
   const excludeIds = opts.excludeIds instanceof Set ? opts.excludeIds : (Array.isArray(opts.excludeIds) ? new Set(opts.excludeIds) : null);
   const isExcluded = (l) => Boolean(excludeIds?.size && (excludeIds.has(l.id) || (l.domain && excludeIds.has(l.domain))));
@@ -513,12 +514,23 @@ export async function discoverLenders(opts = {}) {
     if (l.blocked) stats.blocked[l.blocked] = (stats.blocked[l.blocked] || 0) + 1;
     if (l.domain) byDomain.set(l.domain, l);
     if (l.blocked && !includeBlocked) continue;
+    // No website: no site to qualify, no pitch, rarely a contact. Held back; it only fills places left at the end.
+    if (!l.website && !l.blocked && opts.preferWebsites !== false) { noSite.push(l); continue; }
     out.push(l);
     if (onLender) await onLender(l);
   }
+  const free = limit - out.filter((x) => !x.blocked).length;
+  const fill = free > 0 && !shouldStop() ? noSite.slice(0, free) : [];
+  for (const l of fill) {
+    trace(l, { stage: 'discover', field: 'website', layer: 'Run size (limit)', tool: TOOLS.rules, result: 'none', detail: `kept without a website: only ${limit - free} lenders with a website were found for a limit of ${limit}` });
+    out.push(l);
+    if (onLender) await onLender(l);
+  }
+  stats.noWebsiteHeld = noSite.length - fill.length;
+  stats.noWebsiteUsed = fill.length;
   stats.returned = out.length;
   stats.fetch = { ...fetcher.stats };
-  log?.(`discover: returned ${out.length} lenders (${stats.websiteResolved} websites found by search, ${stats.websiteMissing} without website, ${stats.sfraMatched} sfranalytics profiles matched, ${stats.excluded} already known, blocked ${JSON.stringify(stats.blocked)})`);
+  log?.(`discover: returned ${out.length} lenders (${stats.websiteResolved} websites found by search, ${stats.websiteMissing} without website (${stats.noWebsiteUsed} used to fill the limit, ${stats.noWebsiteHeld} held back), ${stats.sfraMatched} sfranalytics profiles matched, ${stats.excluded} already known, blocked ${JSON.stringify(stats.blocked)})`);
   return out;
 }
 

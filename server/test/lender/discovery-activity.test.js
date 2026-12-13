@@ -218,7 +218,18 @@ describe('AAPL member listing pages (website, phone, HQ without a web search)', 
     // A listing that did not load is recorded as failed, then the web search runs.
     const stadia = lenders.find((l) => l.company === 'Stadia Capital Group');
     // The directory lookup has no cached directory pages in this test (skipped), then the web search runs.
-    expect(traceFor(stadia, 'website').map((e) => e.result)).toEqual(['none', 'failed', 'skipped', 'none']);
+    expect(traceFor(stadia, 'website').map((e) => e.result)).toEqual(['none', 'failed', 'skipped', 'none', 'none']);
+  });
+  it('a small limit is filled with lenders that have a website first', async () => {
+    const fetcher = fetcherFor({
+      [aaplSearchUrl('TX')]: fx('aapl-search-tx.html'),
+      'https://aaplonline.com/directory/perfecto-capital/': fx('aapl-listing-westbay.html').replace(/West Bay Capital, LLC/g, 'Perfecto Capital').replace(/westbayllc\.com/g, 'perfectocapital.com'),
+    });
+    const stats = {};
+    const lenders = await discoverLenders({ states: ['TX'], limit: 1, fetcher, log: () => {}, sources: ['aapl'], search: async () => [], stats });
+    const kept = lenders.filter((l) => !l.blocked);
+    expect(kept.map((l) => l.company)).toEqual(['Perfecto Capital']);
+    expect(stats.noWebsiteUsed).toBe(0);
   });
 });
 

@@ -37,6 +37,9 @@ export function familyOf(source) {
 /** Families that count towards "confirmed" (2+ needed): every family but hand research. */
 export const confirmingFamilies = (fams) => [...fams].filter((f) => f !== 'manual');
 const LEGAL_FAMILIES = new Set(['register', 'sec', 'nmls']);
+/** Lender directories and investor-club lists (aapl, reiclub, hardmoneyhome, ...): they name a contact person. */
+const NOT_DIRECTORY = new Set(['website', 'register', 'sec', 'search', 'nmls', 'grok', 'manual', 'unknown']);
+export const isDirectoryFamily = (f) => !NOT_DIRECTORY.has(f);
 const NAME_PREF = ['website', 'search', 'grok', 'nmls', 'sec', 'register'];
 
 /** Cached free web search (ddgs helper or a configured provider). Returns null when unavailable. */
@@ -138,8 +141,28 @@ export function chooseDecisionMaker(lender) {
     || (b.best.rank - a.best.rank) || (leadershipRoleCount(b.best.title) - leadershipRoleCount(a.best.title)));
   const top = leaders[0];
   if (!top) {
+    // Nobody has a leadership title anywhere. One person that a lender directory lists as the business contact
+    // AND the lender's own site names is the person to write to: kept as "Main contact", never as owner.
+    const contacts = views.filter((v) => v.fams.has('website') && [...v.fams].some(isDirectoryFamily));
+    if (contacts.length === 1) {
+      const c = contacts[0].p;
+      const { firstName, lastName } = splitFirstLast(c.name);
+      const dirs = [...new Set(c.sources.filter((s) => isDirectoryFamily(familyOf(s.source))).map((s) => s.source))];
+      return {
+        leaders,
+        why: null,
+        dm: {
+          name: c.name, firstName, lastName,
+          title: 'Main contact',
+          role: 'main contact',
+          basis: `no leadership title found; named as the contact on ${dirs.join(', ')} and on the lender's website`,
+          sources: c.sources.map((s) => ({ source: s.source, url: s.url, detail: s.detail, ...(s.quote ? { quote: s.quote } : {}) })),
+          confirmed: false,
+        },
+      };
+    }
     const n = (lender.people || []).length;
-    return { dm: null, leaders, why: n ? `${n} people found, none with an owner / founder / CEO / president / principal title` : 'nobody found' };
+    return { dm: null, leaders, why: n ? `${n} people found, none with an owner / founder / CEO / president / principal title${contacts.length > 1 ? `; ${contacts.length} directory contacts also on the site, no way to tell which one to write to` : ''}` : 'nobody found' };
   }
   // Only search results, and they name different "owners": likely namesakes; a blank beats a wrong value.
   if (top.searchOnly && leaders.filter((l) => l.searchOnly).length > 1) {
@@ -353,6 +376,16 @@ export async function findDecisionMaker(lender, opts = {}) {
     }
   }
 
+  // 4b. The team page names someone without a title whom a directory already lists as the lender's contact
+  // ("Jon Hayes" on the team page, "Jonathan Hayes" on an investor-club vendor list): the site backs that person up.
+  for (const n of web.named || []) {
+    const p = lender.people.find((x) => sameFullName(x.name, n.name));
+    if (p && !p.sources.some((s) => familyOf(s.source) === 'website')) {
+      addPersonEvidence(lender, { name: p.name, title: null, source: 'website', url: n.url });
+      T(lender, 'owner', SITE, TOOLS.fetch, 'found', `${p.name} also named on the team page (no title there)`, n.url);
+    }
+  }
+
   // 5. The decision: leadership title + 2 independent source families = confirmed.
   const pick = chooseDecisionMaker(lender);
   lender.decisionMaker = pick.dm;
@@ -360,7 +393,8 @@ export async function findDecisionMaker(lender, opts = {}) {
   const dm = lender.decisionMaker;
   if (dm) {
     const fams = [...new Set(dm.sources.map((s) => familyOf(s.source)))];
-    T(lender, 'owner', RULE, TOOLS.rules, dm.confirmed ? 'confirmed' : 'found', `${dm.name}, ${dm.title}: ${dm.confirmed ? `confirmed by ${fams.length} independent sources` : 'one source only'} (${[...new Set(dm.sources.map((s) => s.source))].join(', ')})`, dm.sources[0]?.url || null);
+    if (dm.role === 'main contact') T(lender, 'owner', RULE, TOOLS.rules, 'found', `${dm.name}, main contact (not confirmed as owner): ${dm.basis}`, dm.sources[0]?.url || null);
+    else T(lender, 'owner', RULE, TOOLS.rules, dm.confirmed ? 'confirmed' : 'found', `${dm.name}, ${dm.title}: ${dm.confirmed ? `confirmed by ${fams.length} independent sources` : 'one source only'} (${[...new Set(dm.sources.map((s) => s.source))].join(', ')})`, dm.sources[0]?.url || null);
     for (const l of pick.leaders.slice(1, 3)) if (!sameFullName(l.p.name, dm.name)) T(lender, 'owner', RULE, TOOLS.rules, 'rejected', `${l.p.name} (${l.best.title}): ranked below ${dm.name} (${l.fams.size} source famil${l.fams.size === 1 ? 'y' : 'ies'})`, l.p.sources[0]?.url || null);
   } else {
     T(lender, 'owner', RULE, TOOLS.rules, pick.leaders.length ? 'rejected' : 'none', `left blank: ${pick.why}`);
