@@ -9,6 +9,57 @@ import { AccountStatus, InboxDetail, LiveNote, NotConnected, Score, SettingsModa
 // Inboxes: every mailbox connected in Instantly, live (warm-up state, health, daily warm-up emails) with the
 // controls the owner needs: warm-up on/off, warm-up settings, pause/resume. Instantly is used for warm-up only.
 
+// Warm-up emails sent per inbox per day (last 7 days, Instantly's UTC days), then the totals since warm-up began.
+const dayLabel = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+
+function ByDay({ accounts }) {
+  const today = new Date().toISOString().slice(0, 10)
+  const dates = [...new Set(accounts.flatMap((a) => a.warmup.daily.map((d) => d.date)))].sort().slice(-7)
+  if (!dates.length) return null
+  const total = (k) => accounts.reduce((t, a) => t + (a.warmup.totals[k] || 0), 0)
+  const dayTotal = (date) => accounts.reduce((t, a) => t + (a.warmup.daily.find((d) => d.date === date)?.sent || 0), 0)
+  const right = `${cellClass} text-right font-mono text-xs`
+  return (
+    <div className="space-y-2">
+      <h2 className="text-[13px] font-semibold text-ink">Warm-up emails by day</h2>
+      <TableCard minWidth={760}
+        head={['Inbox', ...dates.map((d) => [d === today ? `${dayLabel(d)} (so far)` : dayLabel(d), true]), ['Total sent', true], ['Landed in inbox', true], ['Spam', true], ['Received', true], ['Health', true]]}>
+        {accounts.map((a) => {
+          const w = a.warmup
+          return (
+            <tr key={a.email} className={rowClass}>
+              <td className={`${cellClass} font-mono text-[12px] text-ink`}>{a.email}</td>
+              {dates.map((date) => {
+                const d = w.daily.find((x) => x.date === date)
+                return (
+                  <td key={date} className={right} title={d ? `${d.sent} sent · ${d.inbox} inbox · ${d.spam} spam · ${d.received} received` : 'nothing that day'}>
+                    {d ? num(d.sent) : <span className="text-muted">—</span>}
+                  </td>
+                )
+              })}
+              <td className={right}>{num(w.totals.sent)}</td>
+              <td className={right}>{num(w.totals.inbox)}</td>
+              <td className={right}><span className={w.totals.spam ? 'text-bad' : ''}>{num(w.totals.spam)}</span></td>
+              <td className={right}>{num(w.totals.received)}</td>
+              <td className={right}>{w.totals.sent && w.score != null ? `${w.score}%` : <span className="text-muted">{w.on ? 'starting' : 'off'}</span>}</td>
+            </tr>
+          )
+        })}
+        <tr className="border-t border-line bg-bone/60 font-semibold">
+          <td className={`${cellClass} text-[12px] text-ink`}>All inboxes</td>
+          {dates.map((date) => <td key={date} className={right}>{num(dayTotal(date))}</td>)}
+          <td className={right}>{num(total('sent'))}</td>
+          <td className={right}>{num(total('inbox'))}</td>
+          <td className={right}><span className={total('spam') ? 'text-bad' : ''}>{num(total('spam'))}</span></td>
+          <td className={right}>{num(total('received'))}</td>
+          <td className={right} />
+        </tr>
+      </TableCard>
+      <p className="text-[10px] text-muted">Sent = warm-up emails each inbox sent that day (hover a number for inbox / spam / received). Received = warm-up emails other inboxes in Instantly's warm-up network sent to ours. Days are UTC, as Instantly counts them.</p>
+    </div>
+  )
+}
+
 export default function Inboxes({ state, base, api, canEdit, live }) {
   const { data, error, loading, reload } = live
   const [open, setOpen] = useState(null) // inbox detail
@@ -43,7 +94,8 @@ export default function Inboxes({ state, base, api, canEdit, live }) {
               <StatTile label="Inboxes" value={num(s.total)} sub={`${num(s.active)} active · ${num(s.paused)} paused · ${num(s.errors)} with errors`} />
               <StatTile label="Warming up" value={num(s.warming)} sub={s.warmupOff ? `${num(s.warmupOff)} with warm-up off` : 'All inboxes are warming up'} />
               <StatTile label="Average health" value={s.avgScore == null ? '—' : `${s.avgScore}%`} sub={s.lowScore ? `${num(s.lowScore)} below 90%` : 'Aim for 90% or more'} />
-              <StatTile label="Warm-up emails, 7 days" value={num(s.last7.sent)} sub={s.last7.sent ? `${num(s.last7.inbox)} inbox · ${num(s.last7.spam)} spam` : 'None sent yet'} />
+              <StatTile label="Warm-up emails, 7 days" value={num(s.last7.sent)}
+                sub={s.last7.sent ? `${num(s.last7.inbox)} inbox · ${num(s.last7.spam)} spam · ${num(accounts.reduce((t, a) => t + (a.warmup.last7.received || 0), 0))} received` : 'None sent yet'} />
             </div>
           </Card>
 
@@ -109,6 +161,7 @@ export default function Inboxes({ state, base, api, canEdit, live }) {
               )
             })}
           </TableCard>
+          {accounts.length > 0 && <ByDay accounts={accounts} />}
           <p className="text-[10px] text-muted">
             Health = Instantly's warm-up health score: warm-up emails that landed in the inbox over the last 7 days. Warm up for 2+ weeks and reach 90%+ before campaigns. Health per domain is on the Domains page.
             {!canEdit && ' Only the workspace admin can change warm-up.'} Last update {data.fetchedAt ? dateTime(data.fetchedAt) : '—'}.
