@@ -38,17 +38,18 @@ export const DATA_POINTS = [
 ]
 
 export const SCHEDULE_DEFAULTS = {
+  v: 2,
   enabled: false,
   target: 100,
   grades: { A: true, B: true, C: false },
   time: '06:00',
   timezone: 'America/New_York',
   days: DAYS.map(([k]) => k),
+  allStates: true,
   states: 'FL, TX, CA, GA, NC, AZ',
-  rotateStates: true,
   grokMode: 'auto',
   collect: ['website', 'traffic', 'google_ads', 'meta_pixel', 'reviews', 'loan_types', 'owner_name', 'owner_email', 'owner_phone', 'owner_linkedin', 'business_email', 'business_phone', 'whatsapp'],
-  required: ['website', 'owner_name', 'owner_email'],
+  required: ['website', 'owner_name', 'owner_email', 'business_email'],
   maxSpendUsd: 10,
   maxHours: 6,
   maxEmailChecks: 300,
@@ -56,7 +57,18 @@ export const SCHEDULE_DEFAULTS = {
 
 const keyFor = (base) => `leadgen:lender-schedule:${base || 'default'}`
 function loadSchedule(base) {
-  try { return { ...SCHEDULE_DEFAULTS, ...(JSON.parse(localStorage.getItem(keyFor(base)) || 'null') || {}) } } catch { return { ...SCHEDULE_DEFAULTS } }
+  try {
+    const saved = JSON.parse(localStorage.getItem(keyFor(base)) || 'null') || {}
+    const out = { ...SCHEDULE_DEFAULTS, ...saved, v: 2 }
+    // v2: business email became a must-have by default; settings saved before that get it added once.
+    if (saved.v !== 2) {
+      if (!out.required.includes('business_email')) out.required = [...out.required, 'business_email']
+      if (!out.collect.includes('business_email')) out.collect = [...out.collect, 'business_email']
+      if (saved.allStates == null) out.allStates = true
+      delete out.rotateStates
+    }
+    return out
+  } catch { return { ...SCHEDULE_DEFAULTS, v: 2 } }
 }
 
 /** Next run as "Tue at 06:00 New York (ET)", or null when no day is picked. Exported for tests. */
@@ -92,8 +104,8 @@ export default function DailySchedule({ base }) {
   const error = !grades.length ? 'Pick at least one grade that counts as a good lead.'
     : !(target >= 1 && target <= 1000) ? 'Good leads per day must be between 1 and 1000.'
       : !form.days.length ? 'Pick at least one day.'
-        : !form.rotateStates && !states.length ? 'Add at least one state, or rotate through all states.'
-          : badState ? `States must be 2-letter codes like FL, TX ("${badState}").`
+        : !form.allStates && !states.length ? 'Add at least one state, or pick All US states.'
+          : !form.allStates && badState ? `States must be 2-letter codes like FL, TX ("${badState}").`
             : null
 
   const toggleIn = (list, k) => (list.includes(k) ? list.filter((x) => x !== k) : [...list, k])
@@ -112,7 +124,7 @@ export default function DailySchedule({ base }) {
   const next = useMemo(() => nextRunLabel(saved), [saved])
   const label = (k) => DATA_POINTS.find(([x]) => x === k)?.[1] || k
   const summary = `Every ${form.days.length === 7 ? 'day' : form.days.map((d) => DAYS.find(([k]) => k === d)[1]).join(', ')} at ${form.time} `
-    + `${ZONES.find(([z]) => z === form.timezone)?.[1] || form.timezone}: find lenders in ${form.rotateStates ? 'all US states (rotating)' : states.join(', ')} `
+    + `${ZONES.find(([z]) => z === form.timezone)?.[1] || form.timezone}: find lenders in ${form.allStates ? 'all 50 US states' : states.join(', ')} `
     + `until ${target || 0} ${grades.join('/')} leads${form.required.length ? ` with ${form.required.map(label).join(', ').toLowerCase()}` : ''} are saved.`
 
   return (
@@ -162,11 +174,18 @@ export default function DailySchedule({ base }) {
         <section>
           <h3 className="mb-3 text-[13px] font-semibold text-ink">Where to look</h3>
           <div className="grid gap-4 md:grid-cols-3 md:items-start">
-            <Field label="States" hint={form.rotateStates ? 'Rotating through all states; these go first' : 'Comma separated, for example FL, TX'}>
-              <input className={inputClass} value={form.states} onChange={(e) => set({ states: e.target.value })} placeholder="FL, TX" />
-            </Field>
-            <div className="pt-6">
-              <Toggle on={form.rotateStates} onChange={(v) => set({ rotateStates: v })} label="Rotate through all US states" hint="Moves on to the next states when these run dry" />
+            <div className="md:col-span-2">
+              <span className="mb-1.5 block text-[12px] font-medium text-ink/70">States</span>
+              <div className="flex flex-wrap gap-4 py-1 text-[13px] text-body">
+                <label className="flex items-center gap-2"><input type="radio" name="lender-states" checked={form.allStates} onChange={() => set({ allStates: true })} /> All US states (50 states, rotating)</label>
+                <label className="flex items-center gap-2"><input type="radio" name="lender-states" checked={!form.allStates} onChange={() => set({ allStates: false })} /> Only these states</label>
+              </div>
+              {!form.allStates && (
+                <div className="mt-2">
+                  <input className={inputClass} value={form.states} onChange={(e) => set({ states: e.target.value })} placeholder="FL, TX" aria-label="States" />
+                  <span className="mt-1.5 block text-[11px] text-ink/55">Comma separated, for example FL, TX</span>
+                </div>
+              )}
             </div>
             <Field label="Grok check">
               <select className={inputClass} value={form.grokMode} onChange={(e) => set({ grokMode: e.target.value })}>
