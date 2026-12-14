@@ -427,8 +427,11 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
 
     /** Lender ids already in this workspace (to skip them in a new run). */
     async knownIds(workspaceUuid) {
-      const rows = await call(`lender_leads?select=id,domain&${ws(workspaceUuid)}&limit=20000`);
-      return new Set((rows || []).flatMap((r) => [r.id, r.domain].filter(Boolean)));
+      // ids, domains, company names and phones (lender/known.js): a lender found again under another
+      // website or without one is still skipped.
+      const rows = await call(`lender_leads?select=id,domain,company,phone,business_phone&${ws(workspaceUuid)}&limit=20000`);
+      const { knownKeys } = await import('./known.js');
+      return knownKeys(rows || []);
     },
 
     async removeWorkspace(workspaceUuid) {

@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import pLimit from 'p-limit';
 import { newLender, mergeLenders } from './schema.js';
+import { knownMatch } from './known.js';
 import { runDirFor, loadState, saveState, writeOutputs } from './export.js';
 
 export const PIPELINE_STAGES = ['discover', 'qualify', 'signals', 'score', 'people', 'contacts', 'rescore', 'grok', 'rank'];
@@ -25,7 +26,7 @@ const STAGE_FN = {
   people: 'findDecisionMaker', contacts: 'findContacts', rescore: 'scoreLender',
 };
 
-export const DEFAULT_CONCURRENCY = { qualify: 4, signals: 2, score: 8, people: 3, contacts: 3, rescore: 8 };
+export const DEFAULT_CONCURRENCY = { qualify: 6, signals: 3, score: 8, people: 5, contacts: 5, rescore: 8 };
 export const DEFAULT_LENDER_TIMEOUT_MS = { qualify: 120000, signals: 240000, score: 60000, people: 300000, contacts: 300000, rescore: 60000 };
 
 /** Load the stage functions; `overrides` (tests) win. Returns { fns, missing }. */
@@ -199,7 +200,7 @@ async function runPipeline(opts, spendHolder) {
           // Lenders already worked in other runs (--exclude-runs) are left out, so a new run brings new lenders.
           if (excludeIds?.size) {
             const before = recs.length;
-            for (let i = recs.length - 1; i >= 0; i--) if (excludeIds.has(recs[i].id) || (recs[i].domain && excludeIds.has(recs[i].domain))) recs.splice(i, 1);
+            for (let i = recs.length - 1; i >= 0; i--) if (knownMatch(recs[i], excludeIds)) recs.splice(i, 1);
             if (before !== recs.length) log(`discover: left out ${before - recs.length} lenders already in earlier runs`);
           }
           state.lenders = dedupe([...state.lenders, ...recs]);
@@ -210,7 +211,7 @@ async function runPipeline(opts, spendHolder) {
         // Lenders the Grok bot found (X / web discovery): researched like directory finds; directory values win on merge.
         if (candidates?.length && !seedLenders?.length) {
           const extra = candidates.map((c) => newLender({ ...c, stages: { ...(c.stages || {}), discover: c.stages?.discover || new Date().toISOString() } }))
-            .filter((l) => l.id && !(excludeIds?.size && (excludeIds.has(l.id) || (l.domain && excludeIds.has(l.domain)))));
+            .filter((l) => l.id && !knownMatch(l, excludeIds));
           const known = new Set(state.lenders.map((l) => l.id));
           state.lenders = dedupe([...state.lenders, ...extra]);
           result.stats.grokCandidates = extra.length;
@@ -218,6 +219,19 @@ async function runPipeline(opts, spendHolder) {
           if (!fns.discoverLenders) result.complete = true;
           log(`discover: ${extra.length} lenders from Grok discovery added (${result.stats.grokCandidatesNew} not found by the directories)`);
         }
+      }
+      // Skip known: a lender can show it is one we already have only after its website or phone is found
+      // (qualify). Drop those before every later stage, so no paid step (people, contacts, rescore) runs on them.
+      if (stage !== 'discover' && excludeIds?.size && !baseline?.size) {
+        const dup = state.lenders.map((l) => [l, knownMatch(l, excludeIds)]).filter(([, why]) => why);
+        if (dup.length) {
+          state.lenders = state.lenders.filter((l) => !dup.some(([d]) => d === l));
+          state.knownDropped = [...(state.knownDropped || []), ...dup.map(([l, why]) => ({ id: l.id, company: l.company, domain: l.domain, why, stage }))];
+          for (const [l, why] of dup) log(`${stage}: left out ${l.company || l.id}, ${why}`);
+        }
+      }
+      if (stage === 'discover') {
+        // handled above
       } else if (stage === 'qualify' || stage === 'signals' || stage === 'score') {
         let fn = fns[STAGE_FN[stage]];
         // The first score uses the free template sentence; Claude writes it once, at rescore (final grade).

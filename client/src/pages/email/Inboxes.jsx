@@ -9,9 +9,6 @@ import { AccountStatus, InboxDetail, LiveNote, NotConnected, Score, SettingsModa
 // Inboxes: every mailbox connected in Instantly, live (warm-up state, health, daily warm-up emails) with the
 // controls the owner needs: warm-up on/off, warm-up settings, pause/resume. Instantly is used for warm-up only.
 
-// Day columns: warm-up emails sent per inbox per day (last 7 days, Instantly's UTC days).
-const dayLabel = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
-
 export default function Inboxes({ state, base, api, canEdit, live }) {
   const { data, error, loading, reload } = live
   const [open, setOpen] = useState(null) // inbox detail
@@ -24,10 +21,6 @@ export default function Inboxes({ state, base, api, canEdit, live }) {
   const s = data?.summary
   const toggle = (email) => setPicked((p) => (p.includes(email) ? p.filter((e) => e !== email) : [...p, email]))
   const pickedAccounts = accounts.filter((a) => picked.includes(a.email))
-  const today = new Date().toISOString().slice(0, 10)
-  const dates = [...new Set(accounts.flatMap((a) => a.warmup.daily.map((d) => d.date)))].sort().slice(-7)
-  const total = (k) => accounts.reduce((t, a) => t + (a.warmup.totals[k] || 0), 0)
-  const dayTotal = (date) => accounts.reduce((t, a) => t + (a.warmup.daily.find((d) => d.date === date)?.sent || 0), 0)
   const num$ = `${cellClass} text-right font-mono text-xs`
 
   const run = async (label, fn, confirmText) => {
@@ -70,9 +63,8 @@ export default function Inboxes({ state, base, api, canEdit, live }) {
             </div>
           )}
 
-          <TableCard minWidth={1280 + dates.length * 70}
+          <TableCard minWidth={1280}
             head={[canEdit ? '' : null, 'Inbox', 'Mailbox', 'Warm-up', ['Health', true], ['Days', true],
-              ...dates.map((d) => [d === today ? `${dayLabel(d)} (so far)` : dayLabel(d), true]),
               ['Total sent', true], ['Inbox / spam', true], ['Received', true], 'Settings', ['Actions', true]].filter((h) => h !== null)}
             empty={accounts.length === 0 && (
               <Empty icon={Inbox} title="No inboxes in Instantly yet"
@@ -94,14 +86,6 @@ export default function Inboxes({ state, base, api, canEdit, live }) {
                   <td className={cellClass}><WarmupBadge w={w} /></td>
                   <td className={`${cellClass} text-right`}><Score w={w} /></td>
                   <td className={`${cellClass} text-right font-mono text-xs`}>{w.days == null ? '—' : num(w.days)}</td>
-                  {dates.map((date) => {
-                    const d = w.daily.find((x) => x.date === date)
-                    return (
-                      <td key={date} className={num$} title={d ? `${d.sent} sent · ${d.inbox} inbox · ${d.spam} spam · ${d.received} received` : 'nothing that day'}>
-                        {d ? num(d.sent) : <span className="text-muted">—</span>}
-                      </td>
-                    )
-                  })}
                   <td className={num$}>{num(w.totals.sent)}</td>
                   <td className={num$}>{num(w.totals.inbox)} / <span className={w.totals.spam ? 'text-bad' : ''}>{num(w.totals.spam)}</span></td>
                   <td className={num$}>{num(w.totals.received)}</td>
@@ -128,21 +112,9 @@ export default function Inboxes({ state, base, api, canEdit, live }) {
                 </tr>
               )
             })}
-            {accounts.length > 1 && (
-              <tr className="border-t border-line bg-bone/60 font-semibold">
-                {canEdit && <td className={cellClass} />}
-                <td className={`${cellClass} text-[12px] text-ink`}>All inboxes</td>
-                <td className={cellClass} colSpan={4} />
-                {dates.map((date) => <td key={date} className={num$}>{num(dayTotal(date))}</td>)}
-                <td className={num$}>{num(total('sent'))}</td>
-                <td className={num$}>{num(total('inbox'))} / <span className={total('spam') ? 'text-bad' : ''}>{num(total('spam'))}</span></td>
-                <td className={num$}>{num(total('received'))}</td>
-                <td className={cellClass} colSpan={2} />
-              </tr>
-            )}
           </TableCard>
           <p className="text-[10px] text-muted">
-            Health = Instantly's warm-up health score: warm-up emails that landed in the inbox over the last 7 days. Day columns = warm-up emails each inbox sent that day (UTC, as Instantly counts; hover for inbox / spam / received). Received = warm-up emails other inboxes in Instantly's network sent to ours. Warm up for 2+ weeks and reach 90%+ before campaigns. Health per domain is on the Domains page.
+            Health = Instantly's warm-up health score: warm-up emails that landed in the inbox over the last 7 days. Total sent and Inbox / spam count from the start of warm-up. Received = warm-up emails other inboxes in Instantly's network sent to ours. Warm up for 2+ weeks and reach 90%+ before campaigns. Health per domain is on the Domains page.
             {!canEdit && ' Only the workspace admin can change warm-up.'} Last update {data.fetchedAt ? dateTime(data.fetchedAt) : '—'}.
           </p>
         </>

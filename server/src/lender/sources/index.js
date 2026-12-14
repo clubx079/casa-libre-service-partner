@@ -20,7 +20,9 @@ import { createDirectoryLookup } from './directoryLookup.js';
 import { mergeEvidence } from './evidence.js';
 import { resolveWebsite } from './resolveWebsite.js';
 import { createSfraMatcher } from './sfraMatch.js';
+import { knownMatch } from '../known.js';
 import { trace, TOOLS } from '../trace.js';
+import { knownMatch } from '../known.js';
 
 export const DEFAULT_SOURCES = ['sfranalytics', 'privatelenderlink', 'flipperforce', 'aapl', 'biggerpockets', 'hardmoneyhome', 'lenderly', 'pll_deals', 'ca_dre', 'reiclubs'];
 // Order = trust for names/websites when sources disagree.
@@ -372,7 +374,7 @@ export async function discoverLenders(opts = {}) {
   const noSite = []; // lenders without a website, held back (see below)
   stats.blocked = {}; stats.websiteResolved = 0; stats.websiteMissing = 0; stats.duplicates = 0; stats.excluded = 0; stats.sfraMatched = 0;
   const excludeIds = opts.excludeIds instanceof Set ? opts.excludeIds : (Array.isArray(opts.excludeIds) ? new Set(opts.excludeIds) : null);
-  const isExcluded = (l) => Boolean(excludeIds?.size && (excludeIds.has(l.id) || (l.domain && excludeIds.has(l.domain))));
+  const isExcluded = (l) => Boolean(knownMatch(l, excludeIds));
   // Recorded-loan activity for lenders the rankings did not list: their SFR Analytics profile, by exact name.
   const sfra = opts.sfraMatch !== false && sources.includes('sfranalytics') ? createSfraMatcher({ fetcher, log }) : null;
   // Funded deals of every lender (not only those the deal source listed here): matched by PLL profile or exact name.

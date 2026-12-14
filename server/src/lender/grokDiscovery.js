@@ -19,6 +19,7 @@ import { normalizePhone, NON_OWNED_HOSTS } from '../extract.js';
 import { bigLenderMatch, bankOrCreditUnionByName, nonLenderByName, applyBlocklist } from './blocklist.js';
 import { trace, TOOLS } from './trace.js';
 import { mergeGrokActivity } from './grokActivity.js';
+import { knownMatch } from './known.js';
 
 export const DISCOVERY_TYPE = 'grok_discovery';
 export const DISCOVERY_BOT_NAME = 'Lender finder';
@@ -390,8 +391,9 @@ export async function pendingCandidates(workspaceUuid, { states = [], limit = 10
   for (const r of rows) {
     const c = r.data;
     if (!fits(c)) continue;
-    if (excludeIds?.size && (excludeIds.has(c.key) || (c.domain && excludeIds.has(c.domain)))) continue;
-    out.push({ seq: r.seq, workspaceUuid, lender: candidateToLender(c) });
+    const lender = candidateToLender(c);
+    if (excludeIds?.size && (excludeIds.has(c.key) || knownMatch(lender, excludeIds))) continue;
+    out.push({ seq: r.seq, workspaceUuid, lender });
     if (out.length >= limit) break;
   }
   return out;

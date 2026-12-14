@@ -394,7 +394,7 @@ async function runLenderJob(job) {
     }
     let excludeIds = null;
     if (o.skipKnown && !o.onlyGold && !o.from && db.configured) {
-      try { excludeIds = await db.knownIds(job.workspaceUuid); log(`skipping ${excludeIds.size} lender ids/domains already in this workspace`); } catch (e) { log(`could not read known lenders: ${e.message}`); }
+      try { excludeIds = await db.knownIds(job.workspaceUuid); log(`skipping ${excludeIds.size} known lender keys (ids, websites, names, phones) in this workspace`); } catch (e) { log(`could not read known lenders: ${e.message}`); }
     }
     // Grok discovery (see src/lender/grokDiscovery.js): pending candidates from earlier discovery runs join this
     // run's discovery; optionally a new discovery job is sent now (its answers are for the next run).
