@@ -202,6 +202,14 @@ export function createApp() {
   // Paid APIs: daily / monthly limits per provider, the "good lead" rules, and what was spent (src/paid).
   // Shown in the admin portal and in each workspace under Settings (members read, owners and super admins edit).
   admin.get('/paid-apis', paidApisGet);
+  // The IP this server sends from (for the Google Workspace SMTP relay allow-list). Asks two public echo services.
+  admin.get('/egress-ip', wrap(async (_req, res) => {
+    const ask = async (url, pick) => { try { const r = await fetch(url, { signal: AbortSignal.timeout(8000) }); return pick(await r.text()); } catch (e) { return `error: ${e.message}`; } };
+    res.json({
+      ipify: await ask('https://api.ipify.org?format=json', (t) => JSON.parse(t).ip),
+      icanhazip: await ask('https://ipv4.icanhazip.com', (t) => t.trim()),
+    });
+  }));
   admin.put('/paid-apis/:provider', paidApisPut);
 
   admin.get('/workspaces', wrap(async (_req, res) => {

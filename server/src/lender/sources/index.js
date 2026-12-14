@@ -22,7 +22,6 @@ import { resolveWebsite } from './resolveWebsite.js';
 import { createSfraMatcher } from './sfraMatch.js';
 import { knownMatch } from '../known.js';
 import { trace, TOOLS } from '../trace.js';
-import { knownMatch } from '../known.js';
 
 export const DEFAULT_SOURCES = ['sfranalytics', 'privatelenderlink', 'flipperforce', 'aapl', 'biggerpockets', 'hardmoneyhome', 'lenderly', 'pll_deals', 'ca_dre', 'reiclubs'];
 // Order = trust for names/websites when sources disagree.
