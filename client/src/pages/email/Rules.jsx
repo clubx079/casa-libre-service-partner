@@ -4,6 +4,7 @@ import { Badge, Button, Card, Empty, Field, Page, inputClass } from '../../ui.js
 import { DEFAULT_RULES } from './seed.js'
 import { dropItem, newId } from './store.js'
 import { TableCard, Toggle } from './shared.jsx'
+import ReplyForwarding from './ReplyForwarding.jsx'
 import { cellClass, pauseDomain, pctText, removeClass, rowClass, today } from './model.js'
 
 const ACTIONS = ['No action needed', 'Paused domain', 'Lowered daily limits', 'Fixed DNS records', 'Other']
@@ -14,10 +15,11 @@ const addDays = (iso, n) => {
   return d.toISOString().slice(0, 10)
 }
 
-export default function Rules({ state, update }) {
+export default function Rules({ state, update, live, canEdit }) {
   return (
     <Page title="Deliverability and rules" subtitle="The rules every campaign follows, and the weekly health check of each domain.">
       <RulesForm state={state} update={update} />
+      <ReplyForwarding state={state} update={update} live={live} canEdit={canEdit !== false} />
       <WeeklyChecks state={state} update={update} />
     </Page>
   )

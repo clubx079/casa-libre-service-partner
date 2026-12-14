@@ -69,6 +69,7 @@ export function seedState() {
     suppression: [],
     checks: [],
     rules: { ...DEFAULT_RULES },
+    replyForwarding: { rules: [], connection: { type: '' } }, // see ReplyForwarding.jsx
     setup: { postmaster: false }, // checklist steps that can only be ticked by hand
   }
 }
