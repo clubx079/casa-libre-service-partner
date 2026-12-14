@@ -3,7 +3,7 @@ import { Forward, Plus } from 'lucide-react'
 import { Badge, Button, Card, Empty, Field, Modal, inputClass } from '../../ui.jsx'
 import { dateTime } from '../../format.js'
 import { dropItem, newId } from './store.js'
-import { Choice, EngineNotice, TableCard, Toggle } from './shared.jsx'
+import { Choice, TableCard, Toggle } from './shared.jsx'
 import { cellClass, removeClass, rowClass } from './model.js'
 
 // Reply forwarding (Deliverability and rules page). A rule = some inboxes + one or more addresses. When a lead
@@ -46,8 +46,6 @@ export default function ReplyForwarding({ state, update, live, canEdit = true })
     <Card title="Reply forwarding" note="When a lead replies to a campaign email, the reply is sent on to the people you pick"
       action={canEdit && <Button variant="small" onClick={() => setEditing({})}><Plus size={13} aria-hidden /> Add rule</Button>}>
       <div className="space-y-5">
-        <EngineNotice>Rules are saved in this browser for this workspace. Forwarding starts once the sending engine and a sending connection are connected; until then nothing is forwarded.</EngineNotice>
-
         <TableCard minWidth={860} head={['Rule', 'Inboxes', 'Forward to', 'Status', 'Updated', ['Actions', true]]}
           empty={!fw.rules.length && (
             <Empty icon={Forward} title="No forwarding rules yet" hint="Pick one or more inboxes and the addresses that should get their replies. Add as many rules as you need."
