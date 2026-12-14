@@ -87,6 +87,11 @@ const ADMIN = { email: 'admin@example.com', password: 'admin-pass-123' };
 const realFetch = globalThis.fetch;
 const calls = [];
 let campaignItems = [];
+const mailItems = [
+  { id: 'm1', thread_id: 't1', eaccount: 'camila@outreach.com', ue_type: 1, from_address_email: 'camila@outreach.com', to_address_email_list: 'lead@acme.com', subject: 'Hello', timestamp_email: '2026-12-14T10:00:00Z', body: { html: '<p>Hi <b>there</b></p>' }, is_unread: 0 },
+  { id: 'm2', thread_id: 't1', eaccount: 'camila@outreach.com', ue_type: 2, from_address_email: 'lead@acme.com', to_address_email_list: 'camila@outreach.com', subject: 'Re: Hello', timestamp_email: '2026-12-14T12:00:00Z', body: { text: 'Sounds good' }, is_unread: 1 },
+  { id: 'x1', thread_id: 'tx', eaccount: 'someone@other.com', ue_type: 2, from_address_email: 'a@b.com', to_address_email_list: 'someone@other.com', subject: 'Not ours', timestamp_email: '2026-12-14T12:00:00Z', body: { text: 'x' } },
+];
 const accounts = [
   { email: 'diego@outreach.com', status: 1, warmup_status: 0, provider_code: 2, stat_warmup_score: 0 },
   { email: 'camila@outreach.com', status: 1, warmup_status: 1, provider_code: 2, stat_warmup_score: 92, warmup: { limit: 10, increment: '1', reply_rate: 0.3 } },
@@ -106,6 +111,16 @@ function fakeInstantly(url, init = {}) {
   if (path === '/accounts/test/vitals') return json({ success_list: [{ domain: 'outreach.com', allPass: true, mx: true, spf: true, dkim: true, dmarc: true }], failure_list: [] });
   if (path === '/campaigns') return json({ items: campaignItems });
   if (path === '/campaigns/analytics') return json(campaignItems.map((c) => ({ campaign_id: c.id, leads_count: 1, contacted_count: 1, emails_sent_count: 1, reply_count_unique: 0, bounced_count: 0 })));
+  if (method === 'GET' && path === '/emails' && !u.searchParams.get('campaign_id')) {
+    const sp = u.searchParams;
+    let items = mailItems;
+    if (sp.get('eaccount')) items = items.filter((e) => e.eaccount === sp.get('eaccount'));
+    if (sp.get('email_type') === 'received') items = items.filter((e) => e.ue_type === 2);
+    if (sp.get('email_type') === 'sent') items = items.filter((e) => e.ue_type === 1);
+    if (sp.get('thread_id')) items = items.filter((e) => e.thread_id === sp.get('thread_id'));
+    return json({ items, next_starting_after: null });
+  }
+  if (path === '/emails/unread/count') return json({ count: 1 });
   if (method === 'GET' && path === '/emails') return json({ items: u.searchParams.get('campaign_id') === 'c1' ? [{ id: 'e1', from_address_email: 'gabriela@outreach.com', to_address_email_list: 'omar@example.com', subject: 'Test', timestamp_email: '2026-12-14T14:30:34.000Z', ue_type: 1, body: { text: 'secret body' } }] : [] });
   if (path === '/accounts/warmup/enable' || path === '/accounts/warmup/disable') return json({ id: 'job1', status: 'pending' });
   if (method === 'PATCH') return json({ ok: true });
@@ -210,6 +225,25 @@ describe('instantly routes', () => {
     expect((await request(app).get(url('Alpha', '/campaigns/other/emails')).set(as('Alpha'))).status).toBe(404);
     // read-only: nothing but GETs went to Instantly
     expect(calls.every((c) => c.method === 'GET')).toBe(true);
+  });
+
+  it('mailbox: folders per inbox, threads with bodies, read-only', async () => {
+    connected();
+    const inbox = await request(app).get(url('Alpha', '/mail?account=camila%40outreach.com&folder=inbox')).set(as('Alpha'));
+    expect(inbox.body.emails.map((e) => e.id)).toEqual(['m2']);
+    expect(inbox.body.emails[0]).toMatchObject({ threadId: 't1', folder: 'inbox', from: 'lead@acme.com', unread: true, snippet: 'Sounds good' });
+    expect(inbox.body.emails[0].html).toBeUndefined();
+    const sent = await request(app).get(url('Alpha', '/mail?account=camila%40outreach.com&folder=sent')).set(as('Alpha'));
+    expect(sent.body.emails.map((e) => e.id)).toEqual(['m1']);
+    expect(sent.body.emails[0].snippet).toBe('Hi there');
+    expect((await request(app).get(url('Alpha', '/mail?account=nobody%40x.com')).set(as('Alpha'))).status).toBe(404);
+    const t = await request(app).get(url('Alpha', '/mail/thread/t1')).set(as('Alpha'));
+    expect(t.body.messages.map((m) => m.id)).toEqual(['m1', 'm2']); // oldest first
+    expect(t.body.messages[0].html).toBe('<p>Hi <b>there</b></p>');
+    // a thread of an inbox that is not this workspace's is refused
+    expect((await request(app).get(url('Alpha', '/mail/thread/tx')).set(as('Alpha'))).status).toBe(404);
+    expect((await request(app).get(url('Alpha', '/mail/unread')).set(as('Alpha'))).body).toEqual({ count: 1 });
+    expect(calls.every((c) => c.method === 'GET' || c.path === '/accounts/warmup-analytics')).toBe(true);
   });
 
   it('shapes campaign status labels', () => {

@@ -57,6 +57,9 @@ export function workspaceApi(uuid, token) {
     savePaidApi: (provider, body) => r(`/paid-apis/${provider}`, { method: 'PUT', body }),
     // Email Campaigns Tool: inbox warm-up and health from Instantly (warm-up only)
     instantly: (refresh) => r(`/email/instantly${refresh ? '?refresh=1' : ''}`),
+    mail: ({ account = '', folder = 'inbox', q = '', after = '' } = {}) => r(`/email/instantly/mail?${new URLSearchParams({ account, folder, q, after })}`),
+    mailThread: (threadId) => r(`/email/instantly/mail/thread/${encodeURIComponent(threadId)}`),
+    mailUnread: () => r('/email/instantly/mail/unread'),
     instantlyCampaigns: (refresh) => r(`/email/instantly/campaigns${refresh ? '?refresh=1' : ''}`),
     instantlyCampaignEmails: (id) => r(`/email/instantly/campaigns/${encodeURIComponent(id)}/emails`),
     instantlyVitals: (refresh) => r(`/email/instantly/vitals${refresh ? '?refresh=1' : ''}`, { method: 'POST' }),

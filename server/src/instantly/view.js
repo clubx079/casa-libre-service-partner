@@ -231,3 +231,38 @@ export function shapeSentEmail(e) {
     kind: e.ue_type === 2 ? 'reply received' : e.ue_type === 1 || e.ue_type == null ? 'sent' : 'other',
   };
 }
+
+// ---- mailbox (Gmail-style, read-only) ----
+export const MAIL_FOLDERS = ['inbox', 'sent', 'all', 'unread'];
+
+const addrList = (v) => (Array.isArray(v) ? v : String(v || '').split(/\s*,\s*/)).filter(Boolean);
+const plain = (html) => String(html || '').replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ').replace(/<br\s*\/?>|<\/p>|<\/div>/gi, '\n')
+  .replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
+  .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
+
+/** One email for the list: no body, a short snippet. `account` = the inbox being viewed. */
+export function shapeMailItem(e, account = null) {
+  const text = e.body?.text || plain(e.body?.html);
+  const received = e.ue_type === 2;
+  return {
+    id: e.id,
+    threadId: e.thread_id || e.id,
+    account: e.eaccount || account,
+    folder: received ? 'inbox' : 'sent',
+    from: e.from_address_email || null,
+    to: addrList(e.to_address_email_list),
+    cc: addrList(e.cc_address_email_list),
+    subject: e.subject || '(no subject)',
+    snippet: (e.content_preview || text || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+    at: e.timestamp_email || e.timestamp_created || null,
+    unread: Boolean(e.is_unread),
+    campaignId: e.campaign_id || null,
+    lead: e.lead || null,
+    step: e.step ?? null,
+  };
+}
+
+/** One email in a thread, with its body (html is shown in a sandboxed frame by the client). */
+export function shapeMailMessage(e) {
+  return { ...shapeMailItem(e), html: e.body?.html || null, text: e.body?.text || (e.body?.html ? plain(e.body.html) : null) };
+}

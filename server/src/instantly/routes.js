@@ -6,7 +6,7 @@
 // Instantly are only listed (read-only), so the Campaigns page shows what was sent.
 import express from 'express';
 import { requireOwner } from '../auth.js';
-import { shapeAccount, summarizeAccounts, shapeVitals, warmupPatch, RECOMMENDED, INCREMENTS, shapeCampaign, shapeSentEmail } from './view.js';
+import { shapeAccount, summarizeAccounts, shapeVitals, warmupPatch, RECOMMENDED, INCREMENTS, shapeCampaign, shapeSentEmail, shapeMailItem, shapeMailMessage, MAIL_FOLDERS } from './view.js';
 
 const BASE = 'https://api.instantly.ai/api/v2';
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -58,6 +58,8 @@ export function instantlyClient(apiKey, fetchImpl = globalThis.fetch) {
     dailyAnalytics: (emails, start) => call('GET', `/accounts/analytics/daily?${new URLSearchParams([['start_date', start], ...emails.map((e) => ['emails', e])])}`),
     campaigns: () => call('GET', '/campaigns?limit=100'),
     campaignAnalytics: () => call('GET', '/campaigns/analytics'),
+    emails: (params) => call('GET', `/emails?${new URLSearchParams(params)}`),
+    unreadCount: () => call('GET', '/emails/unread/count'),
     campaignEmails: (id) => call('GET', `/emails?${new URLSearchParams({ campaign_id: id, limit: '50' })}`),
     enableWarmup: (emails) => call('POST', '/accounts/warmup/enable', { emails }),
     disableWarmup: (emails) => call('POST', '/accounts/warmup/disable', { emails }),
@@ -168,6 +170,46 @@ export function instantlyRouter({ fetchImpl } = {}) {
       const page = await req.instantly.campaignEmails(req.params.id);
       res.json({ emails: (page?.items || []).map(shapeSentEmail) });
     } catch (e) { fail(res, e); }
+  }));
+
+  // Mailbox (Gmail-style, read-only): the emails of one inbox, by folder. Viewing never marks anything read.
+  // query: account (an inbox of this workspace, or empty = all inboxes), folder inbox|sent|all|unread, q, after (page cursor)
+  r.get('/mail', wrap(async (req, res) => {
+    try {
+      const folder = MAIL_FOLDERS.includes(req.query.folder) ? req.query.folder : 'inbox';
+      const params = { limit: '50' };
+      if (req.query.account) {
+        const { list, unknown } = await known(req, req.query.account);
+        if (unknown.length) return res.status(404).json({ error: 'Not an Instantly inbox of this workspace.' });
+        params.eaccount = list[0];
+      }
+      if (folder === 'inbox') params.email_type = 'received';
+      if (folder === 'sent') params.email_type = 'sent';
+      if (folder === 'unread') params.is_unread = 'true';
+      const q = String(req.query.q || '').trim().slice(0, 200);
+      if (q) params.search = q;
+      if (req.query.after) params.starting_after = String(req.query.after).slice(0, 200);
+      const page = await req.instantly.emails(params);
+      res.json({ folder, account: params.eaccount || null, emails: (page?.items || []).map((e) => shapeMailItem(e, params.eaccount)), next: page?.next_starting_after || null });
+    } catch (e) { fail(res, e); }
+  }));
+
+  // One thread, oldest first, with bodies. Only threads that belong to this workspace's inboxes.
+  r.get('/mail/thread/:threadId', wrap(async (req, res) => {
+    try {
+      const page = await req.instantly.emails({ thread_id: req.params.threadId, limit: '100' });
+      const { accounts } = await accountsFor(req);
+      const mine = new Set(accounts.map((a) => a.email.toLowerCase()));
+      const items = (page?.items || []).filter((e) => e.thread_id === req.params.threadId && mine.has(String(e.eaccount || '').toLowerCase()));
+      if (!items.length) return res.status(404).json({ error: 'Thread not found in this workspace\'s inboxes.' });
+      const messages = items.map(shapeMailMessage).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+      res.json({ threadId: req.params.threadId, subject: messages[0].subject, messages });
+    } catch (e) { fail(res, e); }
+  }));
+
+  // Unread replies across the inboxes (Instantly's own count).
+  r.get('/mail/unread', wrap(async (req, res) => {
+    try { res.json({ count: Number((await req.instantly.unreadCount())?.count) || 0 }); } catch (e) { fail(res, e); }
   }));
 
   // Instantly's DNS check (MX / SPF / DKIM / DMARC) for every inbox's domain. Cached 15 minutes.

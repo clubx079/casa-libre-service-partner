@@ -1,4 +1,4 @@
-import { Globe, Inbox, LayoutDashboard, ListChecks, Megaphone, ShieldCheck } from 'lucide-react'
+import { Globe, Inbox, LayoutDashboard, ListChecks, Mail, Megaphone, ShieldCheck } from 'lucide-react'
 
 // Sidebar for the Email Campaigns Tool. Routes live under /workspaces/:uuid/email/...
 
@@ -10,6 +10,7 @@ export function emailNav(base) {
   return [
     { section: 'Email campaigns' },
     { key: 'email', href: root, label: 'Overview', icon: LayoutDashboard },
+    { key: 'mailbox', href: `${root}/mailbox`, label: 'Mailbox', icon: Mail },
     { key: 'campaigns', href: `${root}/campaigns`, label: 'Campaigns', icon: Megaphone },
     { key: 'inboxes', href: `${root}/inboxes`, label: 'Inboxes', icon: Inbox },
     { key: 'domains', href: `${root}/domains`, label: 'Domains', icon: Globe },
