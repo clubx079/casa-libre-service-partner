@@ -65,7 +65,7 @@ function rebuilt(l, field) {
       if (l.type) add('Lender type check', (l.typeEvidence?.reasons || []).some((r) => /^claude/i.test(r)) ? TOOLS.claude : TOOLS.rules, l.type === 'direct_lender' ? 'found' : 'rejected', `${label(l.type)}${l.typeEvidence?.confidence ? ` (confidence ${l.typeEvidence.confidence})` : ''}${l.typeEvidence?.reasons?.length ? `: ${l.typeEvidence.reasons.slice(0, 4).join('; ')}` : ''}`, l.typeEvidence?.url);
       break;
     case 'hq':
-      if (l.hq?.city || l.hq?.state) add('Location', toolFor(l.hq?.source), 'found', [l.hq.address, l.hq.city, l.hq.state].filter(Boolean).join(', '), l.hq?.url);
+      if (l.hq?.city || l.hq?.state || l.hq?.address) add('Location', toolFor(l.hq?.source), 'found', [l.hq.address, l.hq.city, l.hq.state, l.hq.country].filter(Boolean).join(', '), l.hq?.url);
       break;
     case 'activity':
       if (l.activity) add(`Recorded loans (${label(l.activity.source || 'public records')})`, toolFor(l.activity.source), 'found', `${l.activity.loans ?? '?'} loans${l.activity.period ? ` in ${l.activity.period}` : ''}`, l.activity.url);
@@ -182,7 +182,7 @@ function finalValue(l, field) {
   switch (field) {
     case 'website': return l.website || null;
     case 'type': return l.type ? label(l.type) : null;
-    case 'hq': return [l.hq?.city, l.hq?.state].filter(Boolean).join(', ') || null;
+    case 'hq': return [l.hq?.city, l.hq?.state, l.kind === 'business' ? l.hq?.country || l.country : null].filter(Boolean).join(', ') || null;
     case 'activity': return l.activity ? `${l.activity.loans ?? '?'} loans${l.activity.period ? ` in ${l.activity.period}` : ''}` : null;
     case 'owner': return l.decisionMaker ? `${l.decisionMaker.name}${l.decisionMaker.title ? `, ${l.decisionMaker.title}` : ''}` : null;
     case 'owner_linkedin': return l.linkedin?.owner?.url || null;
@@ -209,13 +209,29 @@ const PRIMARY_STAGES = {
   google_ads: ['signals'], google_profile: ['signals'], traffic: ['signals'], marketing: ['signals'], grade: ['score'],
 };
 
+// Business leads (searches, src/business/engine.js): no lender type, loan activity, ads, traffic or grade.
+export const BUSINESS_FIELDS = ['website', 'hq', 'owner', 'owner_linkedin', 'owner_email', 'owner_phone', 'business_email', 'business_phone', 'company_linkedin', 'socials'];
+const BUSINESS_LABELS = { hq: 'Location', website: 'Website' };
+// "Lender site about / team pages" -> "Business site ..." on business leads (older events, rebuilt steps).
+const asBusiness = (t) => (t == null ? t : String(t).replace(/\bLenders\b/g, 'Businesses').replace(/\bLender\b/g, 'Business').replace(/\blender's\b/g, "business's").replace(/\blenders\b/g, 'businesses').replace(/\blender\b/g, 'business'));
+
 /**
  * explainLead(lender) -> [{ field, label, value, outcome: 'confirmed'|'found'|'not found', rebuilt, steps: [event] }]
  * steps are in the order they happened; outcome comes from the final value and the strongest step.
+ * Business records (kind 'business') get only BUSINESS_FIELDS, worded for a business.
  */
 export function explainLead(l = {}) {
+  const business = l?.kind === 'business';
+  if (business) {
+    return explainFields(l, BUSINESS_FIELDS.map((f) => [f, BUSINESS_LABELS[f] || TRACE_FIELDS[f]]))
+      .map((r) => ({ ...r, steps: r.steps.map((st) => ({ ...st, layer: asBusiness(st.layer), detail: asBusiness(st.detail) })) }));
+  }
+  return explainFields(l, Object.entries(TRACE_FIELDS));
+}
+
+function explainFields(l, fields) {
   const out = [];
-  for (const [field, name] of Object.entries(TRACE_FIELDS)) {
+  for (const [field, name] of fields) {
     const recorded = Array.isArray(l.trace) ? l.trace.filter((e) => e.field === field) : [];
     // The field's own stage ran before the trail existed (e.g. only Grok is recorded): rebuild that part.
     const ownStageRecorded = recorded.some((e) => (PRIMARY_STAGES[field] || []).includes(e.stage));

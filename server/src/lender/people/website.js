@@ -93,7 +93,7 @@ export function builderCards($) {
   return out;
 }
 
-const TITLE_WORD = /\b(co-?founder|founder|founded|owner|owns|ceo|chief executive|president|managing (member|partner|principal|director)|principal)\b/i;
+const TITLE_WORD = /\b(co-?founder|founder|founded|owner|owns|ceo|chief executive|president|managing (member|partner|principal|director)|principal|co-?fundador[a]?|fundador[a]?|fund[oó]|propietari[oa]|due[ñn][oa]|president[ea]|gerente general|director[a]? general|titular)(?![\p{L}])/iu;
 
 /** Is a leadership word within 60 characters of the name somewhere in the text? */
 export function titleNearName(text, name) {
@@ -101,7 +101,7 @@ export function titleNearName(text, name) {
   let i = t.indexOf(name);
   while (i >= 0) {
     const around = t.slice(Math.max(0, i - 60), i + name.length + 60);
-    if (TITLE_WORD.test(around) && !/\b(vice president|vp)\b/i.test(around)) return true;
+    if (TITLE_WORD.test(around) && !/\b(vice president|vp|vicepresident[ea])\b/i.test(around)) return true;
     i = t.indexOf(name, i + 1);
   }
   return false;
@@ -169,7 +169,7 @@ export async function findWebsitePeople(lender, opts = {}) {
     const info = { url: page.url, llm: 'not needed', dropped: [], llmOnly: [] };
     res.pages.push(info);
     if (!leadersSolid.length || unsure.some((p) => leadershipTitle(p.title))) {
-      const checked = await checkTeamText(company, text, opts);
+      const checked = await checkTeamText(company, text, { ...opts, kind: lender.kind });
       info.llm = checked ? 'checked' : 'unavailable';
       if (checked) {
         res.llmChecked += 1;

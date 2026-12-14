@@ -6,8 +6,8 @@ import { pageText } from '../../extract.js';
 import { nameParts, normToken } from '../people/names.js';
 
 const BLOCK_PAGE = /your access to this site has been limited|attention required! \| cloudflare|<title>\s*just a moment|access denied|request unsuccessful\. incapsula|checking your browser before accessing|sucuri website firewall|are you a robot/i;
-const PEOPLE_PATH = /\b(team|our-team|staff|leadership|management|people|bios?|founders?|principals?|partners|executives?|meet|who-we-are|about|about-us|contact|contact-us|our-story|company)\b/i;
-const SKIP_PATH = /\b(blog|news|posts?|category|tag|author|wp-content|feed|privacy|terms|login|portal|cart|shop|careers?|jobs|events?|webinars?|glossary|calculators?)\b|\.(jpe?g|png|gif|webp|svg|zip|docx?|xlsx?|mp4|mp3)$/i;
+const PEOPLE_PATH = /\b(team|our-team|staff|leadership|management|people|bios?|founders?|principals?|partners|executives?|meet|who-we-are|about|about-us|contact|contact-us|our-story|company|nosotros|quienes-somos|sobre-nosotros|equipo|nuestro-equipo|empresa|contacto|contactenos|historia|quem-somos|equipe|contato|fundadores?|directorio)\b/i;
+const SKIP_PATH = /\b(blog|news|posts?|category|tag|author|wp-content|feed|privacy|terms|login|portal|cart|shop|careers?|jobs|events?|webinars?|glossary|calculators?|noticias|categoria|etiqueta|propiedades|inmuebles|productos?|tienda)\b|\.(jpe?g|png|gif|webp|svg|zip|docx?|xlsx?|mp4|mp3)$/i;
 // Sub-sitemaps worth reading (pages, team/staff post types); posts, tags, products and media are not.
 const SKIP_SUBMAP = /post_tag|category|author|product|attachment|media|image|video|news|blog|article|post-sitemap|posts-post|portfolio|project|testimonial|faq|event|location|listing/i;
 const subRank = (u) => (/team|staff|people|member|employee|agent|leader/i.test(u) ? 0 : /page/i.test(u) ? 1 : 2);

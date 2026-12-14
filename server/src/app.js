@@ -8,7 +8,8 @@ import {
   checkPassword, decrypt, encrypt, generatePassword, hashPassword, normalizeEmail, requireAdmin, requireOwner,
   requireWorkspace, signToken, currentUser,
 } from './auth.js';
-import { cancelJob, cancelWorkspaceJobs, createJob, createLenderJob, DEFAULT_OPTIONS, LENDER_DEFAULTS, lenderJobInput, queuePosition, recentLogs, subscribe } from './jobs.js';
+import { cancelJob, cancelWorkspaceJobs, createJob, createLenderJob, createReenrichJob, DEFAULT_OPTIONS, LENDER_DEFAULTS, lenderJobInput, queuePosition, recentLogs, subscribe, withReenrichState } from './jobs.js';
+import { slimLead } from './business/engine.js';
 import { llmState } from './enrich/people.js';
 import { freeSearchAvailable } from './searchHelper.js';
 import { toCsv } from './csv.js';
@@ -293,7 +294,20 @@ export function createApp() {
     });
   }));
 
-  ws.get('/jobs', wrap(async (req, res) => res.json((await jobsRepo.list(req.workspace.uuid)).filter((j) => j.type !== 'lender' && j.type !== 'grok_discovery'))));
+  ws.get('/jobs', wrap(async (req, res) => res.json((await jobsRepo.list(req.workspace.uuid)).filter((j) => j.type !== 'lender' && j.type !== 'grok_discovery').map(withReenrichState))));
+
+  // Re-enrich finished searches in place (owners / admins): the business engine runs again on the saved leads,
+  // no new discovery, no daily quota. Body: { jobIds: [searchId, ...] }.
+  ws.post('/jobs/reenrich', requireOwner, wrap(async (req, res) => {
+    const ids = [...new Set((Array.isArray(req.body?.jobIds) ? req.body.jobIds : []).map(String).filter(Boolean))].slice(0, 200);
+    if (!ids.length) return res.status(400).json({ error: 'Give the searches to re-enrich (jobIds).' });
+    const queued = []; const errors = [];
+    for (const id of ids) {
+      const r = await createReenrichJob({ workspaceUuid: req.workspace.uuid, jobId: id, createdBy: req.who.email });
+      if (r.error) errors.push({ id, error: r.error }); else queued.push(id);
+    }
+    res.status(queued.length ? 202 : 400).json({ queued, errors });
+  }));
 
   ws.post('/jobs', wrap(async (req, res) => {
     const { category, location, target, options } = req.body || {};
@@ -313,8 +327,20 @@ export function createApp() {
     next();
   });
 
-  ws.get('/jobs/:id', loadJob, (req, res) => res.json({ ...req.job, logs: recentLogs(req.job.id), queuePosition: queuePosition(req.job.id) }));
-  ws.get('/jobs/:id/leads', loadJob, wrap(async (req, res) => res.json(await leadsRepo.byJob(req.workspace.uuid, req.job.id))));
+  ws.get('/jobs/:id', loadJob, (req, res) => res.json({ ...withReenrichState(req.job), logs: recentLogs(req.job.id), queuePosition: queuePosition(req.job.id) }));
+  // The list leaves out each lead's research trail (large); one lead with its trail: /jobs/:id/leads/:leadId.
+  ws.get('/jobs/:id/leads', loadJob, wrap(async (req, res) => res.json((await leadsRepo.byJob(req.workspace.uuid, req.job.id)).map(slimLead))));
+  ws.get('/jobs/:id/leads/:leadId', loadJob, wrap(async (req, res) => {
+    const lead = await leadsRepo.get(req.workspace.uuid, req.job.id, req.params.leadId);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    res.json(lead);
+  }));
+
+  ws.post('/jobs/:id/reenrich', requireOwner, loadJob, wrap(async (req, res) => {
+    const r = await createReenrichJob({ workspaceUuid: req.workspace.uuid, jobId: req.job.id, createdBy: req.who.email });
+    if (r.error) return res.status(r.status || 400).json({ error: r.error });
+    res.status(202).json(r.job);
+  }));
 
   ws.get('/jobs/:id/events', loadJob, (req, res) => {
     res.set({ 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });

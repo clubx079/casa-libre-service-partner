@@ -33,15 +33,15 @@ export function judgeProfileResults(results, ctx) {
     // The headline must name the company; the snippet alone is not enough (it mentions clients, past jobs).
     if (companyMatch(p.headline, ctx.aliases, label) < 0.8) continue;
     // Title is the headline part before the company: "Founder & CEO at Acme Lending" -> "Founder & CEO".
-    const title = p.headline.split(/\s+(?:at|@|-|–|—|\|)\s+/)[0].trim();
-    const lead = leadershipTitle(title) || leadershipTitle(p.headline);
+    const title = p.headline.split(/\s+(?:at|@|en|em|-|–|—|\|)\s+/)[0].trim();
+    const lead = leadershipTitle(title, { lang: ctx.lang }) || leadershipTitle(p.headline, { lang: ctx.lang });
     const known = (ctx.knownNames || []).find((k) => sameFullName(k, p.name)) || null;
     // Someone new needs a leadership title in the headline. A person we already know from the site/register
     // only needs the headline to name the company ("Alexis Agopian - GT Private Lending"): it confirms the
     // person, not a title (title stays null so it never makes anyone a leader on its own).
     if (!lead && !known) continue;
     if (out.some((o) => o.url === p.url)) continue;
-    const t = lead ? (leadershipTitle(title) ? title.slice(0, 80) : lead.label) : null;
+    const t = lead ? (leadershipTitle(title, { lang: ctx.lang }) ? title.slice(0, 80) : lead.label) : null;
     out.push({ name: known || p.name, title: t, url: p.url, headline: p.headline, known: Boolean(known) });
   }
   return out;
@@ -71,11 +71,15 @@ export async function searchLinkedIn(lender, opts = {}) {
   const aliases = [...new Set([lender.company, ...(opts.aliases || [])].filter(Boolean))];
   const company = shortCompany(aliases[0] || lender.domain || '');
   if (!company) return res;
-  const ctx = { aliases, domain: lender.domain, knownNames: opts.knownNames || [] };
+  const lang = opts.lang || 'en';
+  const ctx = { aliases, domain: lender.domain, knownNames: opts.knownNames || [], lang };
   const queries = [];
   for (const n of (opts.knownNames || []).slice(0, 2)) queries.push(`site:linkedin.com/in "${n}" "${company}"`);
-  queries.push(`site:linkedin.com/in "${company}" (founder OR owner OR CEO OR president OR principal)`);
-  if (!(opts.knownNames || []).length) queries.push(`"${company}" linkedin founder OR owner OR CEO`);
+  // Spanish / Portuguese headlines say "Fundador", "Dueño", "Gerente General", "Sócio".
+  if (lang === 'es') queries.push(`site:linkedin.com/in "${company}" (fundador OR dueño OR propietario OR "gerente general" OR director OR CEO)`);
+  else if (lang === 'pt') queries.push(`site:linkedin.com/in "${company}" (fundador OR proprietário OR sócio OR diretor OR CEO)`);
+  else queries.push(`site:linkedin.com/in "${company}" (founder OR owner OR CEO OR president OR principal)`);
+  if (!(opts.knownNames || []).length) queries.push(lang === 'en' ? `"${company}" linkedin founder OR owner OR CEO` : `"${company}" linkedin fundador OR CEO OR ${lang === 'es' ? 'dueño' : 'sócio'}`);
   let failed = 0;
   // Bing sometimes answers with relative click-tracking links ("/go/v1/...") instead of profile URLs;
   // such a result set is useless, so the query is retried once in other words.

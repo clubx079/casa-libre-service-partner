@@ -8,6 +8,7 @@ import { cachedFetch } from '../people/cache.js';
 import { extractEmails, pageText } from '../../extract.js';
 import { VENDOR, SOCIAL } from '../people/mentions.js';
 import { phoneNearName } from './phones.js';
+import { lenderCountry } from '../schema.js';
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch { return null; } };
@@ -57,6 +58,7 @@ export function pagesToOpen(results, domain, max = 3) {
  */
 export async function searchDomainEmails(lender, person, opts = {}) {
   const domain = String(lender.domain || '').replace(/^www\./, '').toLowerCase();
+  const country = lenderCountry(lender);
   const res = { emails: [], phone: null, queries: [], opened: [], status: 'none', detail: null };
   if (!domain) { res.status = 'skipped'; res.detail = 'no domain'; return res; }
   if (!opts.search) { res.status = 'skipped'; res.detail = 'web search helper not available'; return res; }
@@ -72,7 +74,7 @@ export async function searchDomainEmails(lender, person, opts = {}) {
   for (const e of snippetEmails(all, domain)) res.emails.push({ ...e, kind: 'web', how: 'snippet' });
   if (person?.name) {
     for (const r of all) {
-      const p = phoneNearName(`${r.title || ''} ${r.snippet || ''}`, person.name);
+      const p = phoneNearName(`${r.title || ''} ${r.snippet || ''}`, person.name, 45, country);
       const host = hostOf(r.url);
       if (p && host && !VENDOR.test(host) && !SOCIAL.test(host) && !/linkedin\.com$/.test(host)) { res.phone = { ...p, url: r.url }; break; }
     }
@@ -86,7 +88,7 @@ export async function searchDomainEmails(lender, person, opts = {}) {
     for (const v of extractEmails(r.body, text)) {
       if (onDomain(v, domain) && !res.emails.some((x) => x.value === v)) res.emails.push({ value: v, url: r.url || url, kind: 'web', how: 'page' });
     }
-    if (!res.phone && person?.name) { const p = phoneNearName(text, person.name); if (p) res.phone = { ...p, url: r.url || url }; }
+    if (!res.phone && person?.name) { const p = phoneNearName(text, person.name, 45, country); if (p) res.phone = { ...p, url: r.url || url }; }
   }
   res.status = res.emails.length || res.phone ? 'ok' : 'none';
   res.detail = `${res.queries.map((q) => `${q.q}: ${q.n == null ? 'search failed' : `${q.n} results`}`).join('; ')}; opened ${res.opened.length} pages`;

@@ -25,7 +25,9 @@ export function JobStatus({ status }) {
 const EMAIL = {
   verified: ['ok', 'Verified', 'The mail server confirmed this mailbox exists'],
   found: ['ok', 'On website', 'Published on the business website'],
+  web: ['ok', 'Published', 'Published on a public web page (link in the lead details)'],
   generic: ['neutral', 'Generic', 'A shared inbox like info@ or contact@'],
+  catch_all: ['warn', 'Catch-all', 'The domain accepts every address, so this mailbox could not be confirmed'],
   'catch-all': ['warn', 'Catch-all', 'The domain accepts every address, so this mailbox could not be confirmed'],
   unverified: ['warn', 'Unverified', 'Best guess from the usual email formats; the server gave no answer'],
 }
@@ -38,7 +40,15 @@ export function EmailStatus({ status }) {
 
 export function MatchStatus({ level }) {
   if (!level) return null
-  return level === 'high'
+  return level === 'high' || level === 'confirmed'
     ? <Badge tone="ok" title="Name and company both match">High match</Badge>
     : <Badge tone="warn" title="Partial match: check the profile before using it">Check match</Badge>
+}
+
+// Owner name: confirmed = two independent sources agree (or one official source); otherwise one source only.
+export function OwnerConfirmed({ dm }) {
+  if (!dm?.name || dm.confirmed == null) return null
+  return dm.confirmed
+    ? <Badge tone="ok" title={dm.basis || 'Two independent sources name this person'}>Confirmed</Badge>
+    : <Badge tone="warn" title={dm.basis || 'Only one source names this person: check before using'}>Not confirmed</Badge>
 }

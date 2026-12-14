@@ -17,7 +17,8 @@ import { loadSitemapPages } from './sitemap.js';
 import { searchDomainEmails } from './websearch.js';
 import { findBiggerPocketsProfile } from './biggerpockets.js';
 import { verifyCandidates, smtpVerify, port25Open } from './verify.js';
-import { leadQuality } from '../../paid/gate.js';
+import { leadQualityFor } from '../../paid/gate.js';
+import { lenderCountry, isUsRecord, usOnlyReason } from '../schema.js';
 import { collectWhatsApp, normalizeWhatsApp, addWhatsApp } from './whatsapp.js';
 
 const STAGE = 'contacts';
@@ -28,7 +29,7 @@ function addPhone(list, p) {
   return false;
 }
 
-const CONTACT_PAGE = /contact|about|locations?|offices?|reach|get-in-touch|connect/i;
+const CONTACT_PAGE = /contact|about|locations?|offices?|reach|get-in-touch|connect|nosotros|quienes|sobre|sucursal|oficina|empresa|ubicaci|fale-conosco|contato/i;
 const pathOf = (u) => { try { return new URL(u).pathname; } catch { return ''; } };
 
 const list = (arr, n = 4) => { const a = [...new Set(arr)]; return a.length > n ? `${a.slice(0, n).join(', ')} (+${a.length - n} more)` : a.join(', '); };
@@ -51,7 +52,7 @@ export function traceContactsSkipped(lender, reason) {
   if (wa.length) {
     lender.contacts = lender.contacts || {};
     lender.contacts.business = lender.contacts.business || { emails: [], phones: [], whatsapp: [] };
-    const list = lender.contacts.business.whatsapp = normalizeWhatsApp(lender.contacts.business.whatsapp, lender.website || null);
+    const list = lender.contacts.business.whatsapp = normalizeWhatsApp(lender.contacts.business.whatsapp, lender.website || null, lenderCountry(lender));
     for (const w of wa) addWhatsApp(list, w);
   }
 }
@@ -71,7 +72,7 @@ export function signalsSitePhones(lender) {
   const out = [];
   for (const p of lender?.signals?.site?.phones || []) {
     if (!p?.e164 || (!p.type && p.source !== 'tel-link')) continue;
-    const x = toPhone(p.e164, 'US', p.type === 'mobile' ? 'cell' : '');
+    const x = toPhone(p.e164, lenderCountry(lender), p.type === 'mobile' ? 'cell' : '');
     if (x && !out.some((o) => o.e164 === x.e164)) out.push({ ...x, source: 'website', url: p.url || lender.website || null, how: `signals ${p.source || 'site'}` });
   }
   return out;
@@ -120,11 +121,19 @@ export async function findContacts(lender, opts = {}) {
   let search = opts.search;
   if (search === undefined) search = offline ? null : (await import('../people/index.js')).defaultSearch;
   const fetchOpts = { fetch: opts.fetch, offline: opts.offline };
+  // Country of the business: local phone numbers, and US-only sources (SEC, NMLS, AAPL, BiggerPockets) are skipped elsewhere.
+  const country = lenderCountry(lender);
+  const us = isUsRecord(lender);
+  const usOnly = usOnlyReason(lender);
+  const business = lender.kind === 'business';
+  const siteWord = business ? 'Business' : 'Lender';
+  if (!us) opts = { ...opts, skipSec: true, skipAapl: true, skipBiggerPockets: true };
+  const skipWhy = (usSource) => (usSource && !us ? usOnly : 'disabled for this run');
 
   // ---- the lender's own site ----
   const site = opts.site || await loadLenderSite(lender, opts).catch((e) => ({ error: e.message, all: [], team: [] }));
   const pages = site.all || [];
-  const siteLayer = 'Lender website (home, about/team, contact pages)';
+  const siteLayer = `${siteWord} website (home, about/team, contact pages)`;
   const siteUrl = site.home?.url || lender.website || null;
   if (!pages.length) {
     note(`website: ${site.error || 'not loaded'}`);
@@ -137,7 +146,7 @@ export async function findContacts(lender, opts = {}) {
   // The site's own author page for the owner (blog byline): email, phone, LinkedIn in the bio.
   let author = null;
   if (dm && pages.length) {
-    if (opts.skipAuthor) t('owner_email', 'Author page on the lender blog', TOOLS.fetch, 'skipped', 'disabled for this run');
+    if (opts.skipAuthor) t('owner_email', `Author page on the ${siteWord.toLowerCase()} blog`, TOOLS.fetch, 'skipped', 'disabled for this run');
     else author = await findAuthorPage(lender, dm, { site, fetch: opts.fetch, offline: opts.offline }).catch(() => null);
   }
 
@@ -146,18 +155,18 @@ export async function findContacts(lender, opts = {}) {
   if (pages.length && !opts.skipSitemap) {
     extra = await loadSitemapPages(lender, site, dm, fetchOpts).catch((e) => ({ pages: [], vcards: [], status: 'failed', detail: e.message, tried: [] }));
   }
-  const smLayer = 'Lender sitemap pages (owner bio, staff, contact)';
+  const smLayer = `${siteWord} sitemap pages (owner bio, staff, contact)`;
   const smResult = (found) => (found ? 'found' : ['blocked', 'failed', 'skipped'].includes(extra.status) ? extra.status : 'none');
 
   // ---- business phones (right after the site is read: a slow layer below must never cost the site's number) ----
-  const sitePhones = collectSitePhones(pages);
+  const sitePhones = collectSitePhones(pages, country);
   const phoneList = (arr) => list(arr.map((p) => `${p.value}${p.type === 'mobile' ? ' (cell, labelled on the page)' : ''}${p.how && p.how !== 'text' ? ` [${p.how}]` : ''}`));
   if (pages.length) {
     const read = `${pages.length} page(s) read: ${list(pages.map((p) => `${p.kind || 'page'}${p.rendered ? ' (rendered)' : ''}${p.probed ? ' (/contact path)' : ''}`), 6)}`;
     t('business_phone', siteLayer, TOOLS.fetch, sitePhones.length ? 'found' : 'none', sitePhones.length ? `${phoneList(sitePhones)} (${read})` : `no phone number (tel link, schema.org or text) on the ${read}${site.contact?.length ? '' : '; no contact page found'}`, sitePhones[0]?.url || siteUrl);
     // Contact / about / office pages listed only in the sitemap.
     const smContact = (extra.pages || []).filter((p) => CONTACT_PAGE.test(pathOf(p.url)));
-    const smPhones = sitePhones.length ? [] : collectSitePhones(smContact);
+    const smPhones = sitePhones.length ? [] : collectSitePhones(smContact, country);
     t('business_phone', smLayer, TOOLS.fetch, sitePhones.length ? 'skipped' : smResult(smPhones.length), sitePhones.length ? 'site pages already show a phone'
       : smPhones.length ? phoneList(smPhones) : smContact.length ? `no phone on ${smContact.length} contact/about page(s) from the sitemap` : extra.detail || 'no contact/about page in the sitemap', smPhones[0]?.url || null);
     sitePhones.push(...smPhones);
@@ -171,7 +180,7 @@ export async function findContacts(lender, opts = {}) {
     else {
       const rendered = [];
       for (const u of targets) { const r = await renderSitePage(u, { fetch: opts.fetch, offline: opts.offline, renderPage: opts.renderPage }).catch(() => null); if (r) rendered.push(r); }
-      const rp = collectSitePhones(rendered).filter((p) => !sitePhones.some((x) => x.e164 === p.e164));
+      const rp = collectSitePhones(rendered, country).filter((p) => !sitePhones.some((x) => x.e164 === p.e164));
       t('business_phone', rLayer, TOOLS.browser, rp.length ? 'found' : rendered.length ? 'none' : 'failed',
         rp.length ? phoneList(rp) : rendered.length ? `no phone on the rendered ${list(rendered.map((p) => p.url), 2)}` : 'render failed or robots.txt disallows it', rp[0]?.url || targets[0]);
       sitePhones.push(...rp);
@@ -184,13 +193,13 @@ export async function findContacts(lender, opts = {}) {
   sitePhones.push(...sigPhones);
   for (const p of sitePhones) addPhone(biz.phones, p);
   const gbp = lender.signals?.gbp;
-  const gbpPhone = gbp?.phone ? toPhone(gbp.phone) : null;
+  const gbpPhone = gbp?.phone ? toPhone(gbp.phone, country) : null;
   if (gbpPhone) {
     const added = addPhone(biz.phones, { ...gbpPhone, source: 'google_profile', url: gbp.url || null });
     const onSite = sitePhones.some((p) => p.e164 === gbpPhone.e164);
     t('business_phone', 'Google Maps business profile', TOOLS.browser, 'found', `${gbpPhone.value}${onSite ? ' (same number as the site)' : added ? '' : ' (already listed)'}`, gbp.url || null);
   } else t('business_phone', 'Google Maps business profile', TOOLS.browser, gbp ? 'none' : 'skipped', gbp ? 'profile shows no phone' : 'no Google profile matched (signals stage)');
-  if (opts.skipSec) t('business_phone', 'SEC Form D filing', TOOLS.sec, 'skipped', 'disabled for this run');
+  if (opts.skipSec) t('business_phone', 'SEC Form D filing', TOOLS.sec, 'skipped', skipWhy(true));
   else {
     const sec = await findSecPeople(lender, { fetch: opts.fetch, offline: opts.offline }).catch(() => null);
     const sp = (sec?.phones || []).map((p) => ({ ...toPhone(p.value), source: 'sec_form_d', url: p.url })).filter((p) => p.e164);
@@ -198,20 +207,21 @@ export async function findContacts(lender, opts = {}) {
     t('business_phone', 'SEC Form D filing', TOOLS.sec, sp.length ? 'found' : sec ? 'none' : 'failed', sp.length ? list(sp.map((p) => p.value)) : sec ? 'no Form D phone for this company' : 'EDGAR lookup failed', sp[0]?.url || null);
   }
   if (lender.nmls?.phone) addPhone(biz.phones, { ...toPhone(lender.nmls.phone), source: 'nmls', url: lender.nmls.url || null });
-  t('business_phone', 'NMLS record', TOOLS.rules, lender.nmls?.phone ? 'found' : lender.nmls ? 'none' : 'skipped', lender.nmls?.phone ? String(lender.nmls.phone) : lender.nmls ? 'NMLS record has no phone' : 'no NMLS record for this lender', lender.nmls?.url || null);
+  if (!us) t('business_phone', 'NMLS record', TOOLS.rules, 'skipped', usOnly);
+  else t('business_phone', 'NMLS record', TOOLS.rules, lender.nmls?.phone ? 'found' : lender.nmls ? 'none' : 'skipped', lender.nmls?.phone ? String(lender.nmls.phone) : lender.nmls ? 'NMLS record has no phone' : 'no NMLS record for this lender', lender.nmls?.url || null);
   const aapl = opts.skipAapl ? null : await findAaplListing(lender, { fetch: opts.fetch, offline: opts.offline }).catch(() => null);
   const aaplPhone = aapl?.phone ? toPhone(aapl.phone) : null;
   const mainLines = new Set([...biz.phones.map((p) => p.e164), gbpPhone?.e164].filter(Boolean));
   if (aaplPhone) addPhone(biz.phones, { ...aaplPhone, source: 'aapl', url: aapl.url });
-  t('business_phone', 'AAPL member directory', TOOLS.fetch, aaplPhone ? 'found' : opts.skipAapl ? 'skipped' : 'none', aaplPhone ? aaplPhone.value : opts.skipAapl ? 'disabled for this run' : aapl ? 'listing has no phone' : 'no AAPL listing for this lender', aapl?.url || null);
+  t('business_phone', 'AAPL member directory', TOOLS.fetch, aaplPhone ? 'found' : opts.skipAapl ? 'skipped' : 'none', aaplPhone ? aaplPhone.value : opts.skipAapl ? skipWhy(true) : aapl ? 'listing has no phone' : 'no AAPL listing for this lender', aapl?.url || null);
   // WhatsApp: links and "WhatsApp: +1 ..." text on the site (and the sitemap pages), each with its page. A number in
   // the owner's own card is the owner's; the rest are the company's.
-  biz.whatsapp = normalizeWhatsApp(biz.whatsapp, lender.website || null);
-  const wa = collectWhatsApp([...pages, ...(extra.pages || [])], { dm, people });
+  biz.whatsapp = normalizeWhatsApp(biz.whatsapp, lender.website || null, country);
+  const wa = collectWhatsApp([...pages, ...(extra.pages || [])], { dm, people, country });
   const waSig = signalsSiteWhatsApp(lender).filter((w) => w.e164 !== wa.owner?.e164);
   const waNew = [...wa.business, ...waSig].filter((w) => addWhatsApp(biz.whatsapp, w));
   if (pages.length || waSig.length) {
-    t('business_phone', 'WhatsApp links / numbers on the lender site', TOOLS.fetch, waNew.length || wa.business.length || waSig.length ? 'found' : 'none',
+    t('business_phone', `WhatsApp links / numbers on the ${siteWord.toLowerCase()} site`, TOOLS.fetch, waNew.length || wa.business.length || waSig.length ? 'found' : 'none',
       wa.business.length || waSig.length ? `WhatsApp ${list([...wa.business, ...waSig].map((w) => w.value))}` : 'no WhatsApp link or number on the pages read', (wa.business[0] || waSig[0])?.url || siteUrl);
   }
   if (biz.phones.length) {
@@ -231,7 +241,8 @@ export async function findContacts(lender, opts = {}) {
     t('business_email', smLayer, TOOLS.fetch, smResult(fromExtra.length), fromExtra.length ? list(fromExtra.map((e) => e.value)) : extra.detail || 'nothing new', fromExtra[0]?.url || null);
   }
   if (lender.nmls?.email) siteEmails.push({ value: String(lender.nmls.email).toLowerCase(), url: lender.nmls.url || null, kind: 'nmls' });
-  t('business_email', 'NMLS record', TOOLS.rules, lender.nmls?.email ? 'found' : lender.nmls ? 'none' : 'skipped', lender.nmls?.email ? String(lender.nmls.email).toLowerCase() : lender.nmls ? 'NMLS record has no email' : 'no NMLS record for this lender', lender.nmls?.url || null);
+  if (!us) t('business_email', 'NMLS record', TOOLS.rules, 'skipped', usOnly);
+  else t('business_email', 'NMLS record', TOOLS.rules, lender.nmls?.email ? 'found' : lender.nmls ? 'none' : 'skipped', lender.nmls?.email ? String(lender.nmls.email).toLowerCase() : lender.nmls ? 'NMLS record has no email' : 'no NMLS record for this lender', lender.nmls?.url || null);
 
   // Addresses on the lender's domain that the people stage saw in search results (press, interviews).
   const webEmails = (lender.mentions?.emails || []).filter((e) => e?.value && e.url && !isPlaceholderEmail(e.value) && !siteEmails.some((x) => x.value === e.value)).map((e) => ({ value: String(e.value).toLowerCase(), url: e.url, kind: 'web' }));
@@ -249,7 +260,7 @@ export async function findContacts(lender, opts = {}) {
 
   // The owner's own BiggerPockets profile (phone / email in the signature).
   let bp = { status: 'skipped', detail: 'no decision maker yet', profile: null };
-  if (dm) bp = opts.skipBiggerPockets ? { status: 'skipped', detail: 'disabled for this run', profile: null } : await findBiggerPocketsProfile(lender, dm, { search, fetch: opts.fetch, offline: opts.offline }).catch((e) => ({ status: 'failed', detail: e.message, profile: null }));
+  if (dm) bp = opts.skipBiggerPockets ? { status: 'skipped', detail: skipWhy(true), profile: null } : await findBiggerPocketsProfile(lender, dm, { search, fetch: opts.fetch, offline: opts.offline }).catch((e) => ({ status: 'failed', detail: e.message, profile: null }));
   const bpEmails = (bp.profile?.emails || []).filter((e) => !isPlaceholderEmail(e) && ((domain && e.endsWith('@' + domain)) || (isFreemail(e) && dm && emailBelongsTo(e, dm, people))))
     .filter((e) => !siteEmails.some((x) => x.value === e) && !webEmails.some((x) => x.value === e)).map((e) => ({ value: e, url: bp.profile.url, kind: 'web' }));
   webEmails.push(...bpEmails);
@@ -275,7 +286,7 @@ export async function findContacts(lender, opts = {}) {
     if (pages.length) t('owner_email', siteLayer, TOOLS.fetch, mainOwner ? 'found' : 'none', mainOwner ? `${mainOwner.value} published` : fromMain.length ? `${fromMain.length} address(es) on the site, none is ${dm.name}'s` : 'no address on the site', mainOwner?.url || siteUrl);
     if (pages.length && !opts.skipAuthor) {
       const a = author ? ownerOn(siteEmails.filter((e) => e.url === author.url)) : null;
-      t('owner_email', 'Author page on the lender blog', TOOLS.fetch, a ? 'found' : 'none', a ? `${a.value} published` : author ? 'author page has no address of the owner' : `no /author/ page for ${dm.name} linked from the site`, author?.url || null);
+      t('owner_email', `Author page on the ${siteWord.toLowerCase()} blog`, TOOLS.fetch, a ? 'found' : 'none', a ? `${a.value} published` : author ? 'author page has no address of the owner' : `no /author/ page for ${dm.name} linked from the site`, author?.url || null);
     }
     if (pages.length) { const s = ownerOn(fromExtra); t('owner_email', smLayer, TOOLS.fetch, smResult(s), s ? `${s.value} published` : extra.detail || 'nothing found', s?.url || null); }
     const mw = ownerOn(mentionEmails);
@@ -294,7 +305,7 @@ export async function findContacts(lender, opts = {}) {
       if (!cand.published && isFreemail(cand.candidates[0])) cand.candidates = [];
       else {
         // MillionVerifier credits only for good leads (src/paid/gate.js); others use the free SMTP probe when it works.
-        const q = leadQuality(lender);
+        const q = leadQualityFor(lender);
         if (!q.good && !opts.mv) note(`MillionVerifier not used: ${q.reason}`);
         const v = await verifyCandidates(checkDomain, cand.published ? cand.candidates : cand.candidates.slice(0, 6), { mv: opts.mv, noMv: !q.good && !opts.mv, smtp: opts.smtp, controls: checkDomain === domain ? controls : [] });
         ({ statuses, method } = v);
@@ -321,7 +332,8 @@ export async function findContacts(lender, opts = {}) {
     const decided = decideOwnerEmail(cand, statuses, method);
     ownerEmail = decided.email;
     if (!cand.published && cand.candidates.length && !ownerEmail) {
-      t('owner_email', 'Name patterns (first@, first.last@, ...)', TOOLS.rules, 'rejected', `pattern guess - not published (${list(cand.candidates, 3)})`);
+      // Business leads never show a guessed address, not even as a rejected one.
+      t('owner_email', 'Name patterns (first@, first.last@, ...)', TOOLS.rules, 'rejected', business ? 'pattern guesses are never used: not published and no mailbox confirmed' : `pattern guess - not published (${list(cand.candidates, 3)})`);
     }
     // A Grok-cited address that does not follow a name pattern still beats a pattern guess.
     if (prevOwner && /^grok/.test(prevOwner.source || '') && prevOwner.url && !grokEmails.length && grokSamePerson
@@ -369,17 +381,17 @@ export async function findContacts(lender, opts = {}) {
 
   // ---- owner phone ----
   if (dm) {
-    const home = site.home ? collectSitePhones([site.home]).map((p) => p.e164) : [];
+    const home = site.home ? collectSitePhones([site.home], country).map((p) => p.e164) : [];
     const notMain = (p) => Boolean(p) && !mainLines.has(p.e164) && !home.includes(p.e164);
     const teamPages = [...(site.team || []), ...(site.contact || [])];
     if (author) teamPages.push(author);
-    let phone = ownerPhoneFromPages(teamPages, dm, people, home);
+    let phone = ownerPhoneFromPages(teamPages, dm, people, home, country);
     if (phone) phone.confidence = 'confirmed';
-    if (pages.length) t('owner_phone', 'Owner card on the lender team/contact pages', TOOLS.fetch, phone ? 'found' : 'none', phone ? `${phone.value} next to ${dm.name}` : `no number next to ${dm.name} other than the main line`, phone?.url || teamPages[0]?.url || siteUrl);
+    if (pages.length) t('owner_phone', `Owner card on the ${siteWord.toLowerCase()} team/contact pages`, TOOLS.fetch, phone ? 'found' : 'none', phone ? `${phone.value} next to ${dm.name}` : `no number next to ${dm.name} other than the main line`, phone?.url || teamPages[0]?.url || siteUrl);
     if (pages.length) {
       if (phone) t('owner_phone', smLayer, TOOLS.fetch, 'skipped', 'owner phone already found');
       else {
-        const p = extra.pages.length ? ownerPhoneFromPages(extra.pages, dm, people, [...home, ...mainLines]) : null;
+        const p = extra.pages.length ? ownerPhoneFromPages(extra.pages, dm, people, [...home, ...mainLines], country) : null;
         if (p) phone = { ...p, source: 'website', confidence: 'confirmed' };
         t('owner_phone', smLayer, TOOLS.fetch, smResult(p), p ? `${p.value} next to ${dm.name}` : extra.detail || 'nothing found', p?.url || null);
       }
@@ -390,17 +402,18 @@ export async function findContacts(lender, opts = {}) {
       for (const url of cards) {
         const r = await (opts.fetch || cachedFetch)(url, { ns: 'lender-vcard', minIntervalMs: 800, offline: opts.offline });
         if (r.status !== 200) continue;
-        const card = parseVcard(r.body);
+        const card = parseVcard(r.body, country);
         if (card.name && sameFullName(card.name, dm.name) && card.phones.length) {
           const best = card.phones.find((p) => p.kind === 'cell') || card.phones.find((p) => !home.includes(p.e164));
           if (best) { phone = { value: best.value, e164: best.e164, type: best.type, source: 'website-vcard', url, confidence: 'confirmed' }; found = true; break; }
         }
       }
-      t('owner_phone', 'vCard on the lender site', TOOLS.fetch, found ? 'found' : cards.length ? 'none' : 'skipped', found ? phone.value : cards.length ? `${cards.length} vCard(s), none for ${dm.name}` : 'no vCard linked', found ? phone.url : null);
+      t('owner_phone', `vCard on the ${siteWord.toLowerCase()} site`, TOOLS.fetch, found ? 'found' : cards.length ? 'none' : 'skipped', found ? phone.value : cards.length ? `${cards.length} vCard(s), none for ${dm.name}` : 'no vCard linked', found ? phone.url : null);
     }
     const nmlsPerson = (lender.nmls?.people || []).find((p) => p.phone && sameFullName(p.name, dm.name));
     if (!phone && nmlsPerson) { const x = toPhone(nmlsPerson.phone); if (x) phone = { ...x, source: 'nmls', url: nmlsPerson.url || lender.nmls.url || null, confidence: 'confirmed' }; }
-    t('owner_phone', 'NMLS record', TOOLS.rules, phone?.source === 'nmls' ? 'found' : lender.nmls ? 'none' : 'skipped', phone?.source === 'nmls' ? phone.value : lender.nmls ? `no phone listed for ${dm.name}` : 'no NMLS record for this lender', phone?.source === 'nmls' ? phone.url : null);
+    if (!us) t('owner_phone', 'NMLS record', TOOLS.rules, 'skipped', usOnly);
+    else t('owner_phone', 'NMLS record', TOOLS.rules, phone?.source === 'nmls' ? 'found' : lender.nmls ? 'none' : 'skipped', phone?.source === 'nmls' ? phone.value : lender.nmls ? `no phone listed for ${dm.name}` : 'no NMLS record for this lender', phone?.source === 'nmls' ? phone.url : null);
     // The owner's own BiggerPockets profile: a number on it that is not the company's main line.
     const bpPhones = bp.profile?.phones || [];
     const bpOwn = bpPhones.filter(notMain);
@@ -415,7 +428,7 @@ export async function findContacts(lender, opts = {}) {
     if (!phone) {
       for (const h of lender.mentions?.hits || []) {
         if (!sameFullName(h.name, dm.name)) continue;
-        const x = phoneNearName(h.quote, dm.name);
+        const x = phoneNearName(h.quote, dm.name, 45, country);
         if (notMain(x)) { phone = { ...x, source: 'search_mention', url: h.url, confidence: 'likely' }; break; }
       }
       if (!phone && notMain(domainSearch.phone)) phone = { ...domainSearch.phone, source: 'search_mention', confidence: 'likely' };
@@ -429,17 +442,18 @@ export async function findContacts(lender, opts = {}) {
       phone = { ...aaplPhone, source: 'aapl_listing', url: aapl.url, confidence: 'likely' };
     }
     const apFound = phone?.source === 'aapl_listing';
-    t('owner_phone', 'AAPL member directory', TOOLS.fetch, apFound ? 'found' : aaplPhone ? (phone ? 'skipped' : 'rejected') : 'none',
+    if (!us) t('owner_phone', 'AAPL member directory', TOOLS.fetch, 'skipped', usOnly);
+    else t('owner_phone', 'AAPL member directory', TOOLS.fetch, apFound ? 'found' : aaplPhone ? (phone ? 'skipped' : 'rejected') : 'none',
       apFound ? `${phone.value} on ${dm.name}'s member listing` : aaplPhone ? (phone ? 'owner phone already found' : aapl.member && !sameFullName(aapl.member, dm.name) ? `listing belongs to ${aapl.member}` : 'listing number is the main or toll-free line') : 'no AAPL listing phone', aapl?.url || null);
     // A WhatsApp number in the owner's own card on the lender site is the owner's direct (mobile) line.
     const prevWa = lender.contacts.owner.whatsapp;
     const keepWa = prevWa?.e164 && prevWa.url && (!prevWa.who || sameFullName(prevWa.who, dm.name)) && (!/^grok/.test(prevWa.source || '') || grokSamePerson);
     lender.contacts.owner.whatsapp = wa.owner || (keepWa ? prevWa : null);
     const ow = lender.contacts.owner.whatsapp;
-    t('owner_phone', 'WhatsApp link in the owner\'s card on the lender site', TOOLS.fetch, wa.owner ? 'found' : ow ? 'found' : pages.length ? 'none' : 'skipped',
+    t('owner_phone', `WhatsApp link in the owner's card on the ${siteWord.toLowerCase()} site`, TOOLS.fetch, wa.owner ? 'found' : ow ? 'found' : pages.length ? 'none' : 'skipped',
       wa.owner ? `WhatsApp ${wa.owner.value} next to ${dm.name}` : ow ? `WhatsApp ${ow.value} kept from an earlier check (${ow.source})` : pages.length ? `no WhatsApp number next to ${dm.name}` : 'website not loaded', ow?.url || null);
-    if (!phone && wa.owner && notMain(toPhone(wa.owner.e164))) {
-      phone = { ...toPhone(wa.owner.e164), type: 'mobile', source: 'website-whatsapp', url: wa.owner.url, confidence: 'confirmed' };
+    if (!phone && wa.owner && notMain(toPhone(wa.owner.e164, country))) {
+      phone = { ...toPhone(wa.owner.e164, country), type: 'mobile', source: 'website-whatsapp', url: wa.owner.url, confidence: 'confirmed' };
     }
     const prev = lender.contacts.owner.phone;
     if (!phone && prev && /^grok/.test(prev.source || '') && grokSamePerson) { phone = prev; t('owner_phone', 'Grok bot (published page)', TOOLS.grok, 'found', `${prev.value} kept from an earlier Grok check`, prev.url); }
@@ -467,9 +481,9 @@ export async function findContacts(lender, opts = {}) {
       if (mine.length === 1) lender.linkedin.owner = { url: mine[0], confidence: 'confirmed', source: 'website' };
       else if (author?.linkedin) lender.linkedin.owner = { url: author.linkedin, confidence: 'confirmed', source: 'website-author' };
       const own = lender.linkedin.owner?.source?.startsWith('website');
-      if (pages.length) t('owner_linkedin', 'Profile linked from the lender site', TOOLS.fetch, own ? 'found' : mine.length > 1 ? 'rejected' : 'none',
+      if (pages.length) t('owner_linkedin', `Profile linked from the ${siteWord.toLowerCase()} site`, TOOLS.fetch, own ? 'found' : mine.length > 1 ? 'rejected' : 'none',
         own ? lender.linkedin.owner.url : mine.length > 1 ? `${mine.length} profiles with the owner's name linked, cannot tell which` : 'site links no LinkedIn profile of the owner', own ? lender.linkedin.owner.url : siteUrl);
-    } else t('owner_linkedin', 'Profile linked from the lender site', TOOLS.fetch, 'skipped', 'already confirmed by an earlier stage');
+    } else t('owner_linkedin', `Profile linked from the ${siteWord.toLowerCase()} site`, TOOLS.fetch, 'skipped', 'already confirmed by an earlier stage');
     const lo = lender.linkedin.owner;
     t('owner_linkedin', 'Final answer', TOOLS.rules, lo?.url ? (lo.confidence === 'confirmed' ? 'confirmed' : 'found') : 'none', lo?.url ? `${lo.url} (${lo.source || 'earlier stage'}, ${lo.confidence})` : 'no LinkedIn profile of the owner found', lo?.url || null);
   }

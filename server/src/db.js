@@ -76,6 +76,17 @@ export const leadsRepo = {
     const rows = await col('leads').find({ workspaceUuid, jobId }).sort({ seq: 1 }).toArray();
     return rows.map((r) => ({ id: r.seq, ...r.data }));
   },
+  /** One lead of a search ({ id, ...data }) or null. */
+  async get(workspaceUuid, jobId, id) {
+    const r = await col('leads').findOne({ workspaceUuid, jobId, seq: Number(id) });
+    return r ? { id: r.seq, ...r.data } : null;
+  },
+  /** Replace a lead's data in place (re-enrich). The id / seq, job and created date stay. */
+  async update(workspaceUuid, jobId, id, lead) {
+    const { id: _drop, ...data } = lead || {};
+    const r = await col('leads').updateOne({ workspaceUuid, jobId, seq: Number(id) }, { $set: { data } });
+    return Boolean(r?.matchedCount);
+  },
 };
 
 // ---------- daily quota (calendar day in the quota time zone) ----------

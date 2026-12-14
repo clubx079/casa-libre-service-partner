@@ -13,12 +13,22 @@ export const ACTIVITY_EVIDENCE = ['funded_deal', 'loan_count', 'license_status',
 export const MANUAL_SOURCE = /^(hamza_manual|manual|import)/i;
 export const EMAIL_STATUSES = ['verified', 'risky', 'catch_all', 'guess', 'invalid', 'unknown'];
 
+/** The record's ISO2 country ('US' when not set). */
+export const lenderCountry = (l) => String(l?.country || 'US').toUpperCase();
+/** True for the sources that only cover US companies (state registers, SEC, NMLS, AAPL, BiggerPockets, CA DRE). */
+export const isUsRecord = (l) => lenderCountry(l) === 'US';
+/** Trail detail for a US-only source skipped on a business elsewhere. */
+export const usOnlyReason = (l) => `US-only source; business is in ${lenderCountry(l)}`;
+
 const isPlainObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 
 /** An empty lender record; `partial` is deep-merged over the defaults. */
 export function newLender(partial = {}) {
   const base = {
     id: null,
+    // ISO2 country of the business. Lender runs are US (the default); business searches set it from the location.
+    // Phone parsing, page languages and US-only sources (registers, SEC, NMLS, AAPL, BiggerPockets) depend on it.
+    country: 'US',
     company: null,
     domain: null,
     website: null,

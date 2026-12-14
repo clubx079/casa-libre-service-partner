@@ -8,11 +8,14 @@ import { geocode } from './sources/geo.js';
 import { scrapeGoogleMaps } from './sources/googleMaps.js';
 import { searchOsm } from './sources/osm.js';
 import { searchPlacesApi } from './sources/places.js';
-import { enrichPlace, leadScore } from './enrich/index.js';
+import { baseLeadFromPlace } from './enrich/index.js';
+import { runBusinessEngine, mergeReenriched, slimLead } from './business/engine.js';
+import { placeOutsideCountry, majorityCountry } from './business/country.js';
 import { rootDomain } from './extract.js';
 import * as enrichModule from './lender/enrich.js';
 
-const ENRICH_TIMEOUT_MS = 120000;
+// One business lead through the engine (website, owner, contacts): the lender engine's per-lead budget.
+const ENRICH_TIMEOUT_MS = Number(process.env.BUSINESS_TIMEOUT_MS) || 180000;
 
 function withTimeout(promise, ms, message) {
   let timer;
@@ -49,7 +52,40 @@ export const DEFAULT_OPTIONS = {
 };
 
 function emptyStats() {
-  return { discovered: 0, enriched: 0, qualified: 0, skipped: 0, withEmail: 0, withDecisionMaker: 0, withDecisionMakerEmail: 0, withPhone: 0, withLinkedIn: 0, startedAt: null, elapsedMs: 0, stopReason: null };
+  return { discovered: 0, enriched: 0, qualified: 0, skipped: 0, outsideCountry: 0, withEmail: 0, withDecisionMaker: 0, withOwnerConfirmed: 0, withDecisionMakerEmail: 0, withPhone: 0, withWhatsApp: 0, withLinkedIn: 0, startedAt: null, elapsedMs: 0, stopReason: null };
+}
+
+/**
+ * The lead counters of a search, counted like lender leads: owner named (a decision maker or main contact),
+ * owner confirmed (2+ independent sources), owner email = a REAL address only (published or mailbox-confirmed;
+ * the engine never stores a guess), owner LinkedIn, phone, WhatsApp.
+ */
+export function countLead(stats, lead, sign = 1) {
+  if (lead.email) stats.withEmail += sign;
+  if (lead.decisionMaker) stats.withDecisionMaker += sign;
+  if (lead.decisionMaker?.confirmed) stats.withOwnerConfirmed = (stats.withOwnerConfirmed || 0) + sign;
+  if (lead.decisionMaker?.email) stats.withDecisionMakerEmail += sign;
+  if (lead.phone) stats.withPhone += sign;
+  if (lead.whatsapp?.length) stats.withWhatsApp = (stats.withWhatsApp || 0) + sign;
+  if (lead.decisionMaker?.linkedin) stats.withLinkedIn += sign;
+}
+
+/** Lead counters recomputed from the saved leads (after a re-enrich). */
+export function leadCounters(leads) {
+  const s = { withEmail: 0, withDecisionMaker: 0, withOwnerConfirmed: 0, withDecisionMakerEmail: 0, withPhone: 0, withWhatsApp: 0, withLinkedIn: 0, outsideCountryLeads: 0 };
+  for (const l of leads) { countLead(s, l); if (l.outsideCountry) s.outsideCountryLeads += 1; }
+  return s;
+}
+
+/** Engine options for a search's checkboxes (verify emails, find LinkedIn). */
+function engineOptions(o = {}) {
+  const out = {};
+  if (o.verifyEmails === false) {
+    out.mv = async () => 'unknown';
+    out.smtp = async (_d, emails) => Object.fromEntries(emails.map((e) => [e, 'unknown']));
+  }
+  if (o.findLinkedIn === false) out.skip = { linkedin: true, mentions: true };
+  return out;
 }
 
 export async function createJob({ workspaceUuid, createdBy, category, location, target, options }) {
@@ -88,6 +124,7 @@ export function recentLogs(jobId) {
 export async function cancelJob(jobId) {
   const l = live.get(jobId);
   if (!l) return false;
+  if (l.kind === 'reenrich') return cancelReenrich(jobId);
   l.cancelled = true;
   const idx = queue.findIndex((j) => j.id === jobId);
   if (idx >= 0) {
@@ -108,7 +145,7 @@ async function pump() {
   running = true;
   const job = queue.shift();
   currentJobId = job.id;
-  try { await (job.type === 'lender' ? runLenderJob(job) : runJob(job)); } finally { running = false; currentJobId = null; pump(); }
+  try { await (job.type === 'lender' ? runLenderJob(job) : job.type === 'reenrich' ? runReenrichJob(job) : runJob(job)); } finally { running = false; currentJobId = null; pump(); }
 }
 
 export function qualifies(lead, o) {
@@ -169,6 +206,9 @@ async function runJob(job) {
     if (geo) log(`Location resolved: ${geo.displayName} (${geo.countryCode})`);
     else log('Could not geocode location; continuing with text search only');
     const city = job.location.split(',')[0].trim();
+    const country = geo?.countryCode || null;
+    stats.spend = {};
+    let outsideLogged = 0;
 
     const onPlace = async (place, source) => {
       if (done()) return;
@@ -176,6 +216,14 @@ async function runJob(job) {
       if (seen.has(key)) return;
       seen.add(key);
       stats.discovered += 1;
+      // Places outside the searched country (Maps answers "plomero" in Asunción with plumbers in Florida).
+      const where = placeOutsideCountry(place, geo);
+      if (where.outside) {
+        stats.skipped += 1; stats.outsideCountry += 1;
+        if (outsideLogged++ < 20) log(`left out ${place.name}: outside ${country} (${where.country ? `in ${where.country}, ` : ''}${where.basis})`);
+        pushStats();
+        return;
+      }
       pushStats();
       // Backpressure: don't let discovery run far ahead of enrichment.
       while (limit.pendingCount > config.enrichConcurrency * 2 && !done()) await new Promise((r) => setTimeout(r, 200));
@@ -183,13 +231,14 @@ async function runJob(job) {
         if (done()) return;
         let lead;
         try {
-          let stage = 'starting';
-          lead = await withTimeout(
-            enrichPlace({ ...place, source }, { country: geo?.countryCode, city, verify: o.verifyEmails, findLinkedIn: o.findLinkedIn, stage: (s) => { stage = s; } }),
-            ENRICH_TIMEOUT_MS, () => `timed out after ${ENRICH_TIMEOUT_MS / 1000}s while ${stage}`,
-          );
+          const base = baseLeadFromPlace({ ...place, source }, { country });
+          // Same engine and rules as lender leads (src/business/engine.js).
+          lead = (await withTimeout(
+            runBusinessEngine(base, { country, city, spend: stats.spend, ...engineOptions(o) }),
+            ENRICH_TIMEOUT_MS, () => `timed out after ${ENRICH_TIMEOUT_MS / 1000}s`,
+          )).lead;
         } catch (e) {
-          log(`enrich failed for ${place.name}: ${e.message}`);
+          log(`research failed for ${place.name}: ${e.message}`);
           return;
         }
         stats.enriched += 1;
@@ -205,15 +254,10 @@ async function runJob(job) {
           return;
         }
         if (done()) return;
-        lead.score = leadScore(lead);
         stats.qualified += 1;
-        if (lead.email) stats.withEmail += 1;
-        if (lead.decisionMaker) stats.withDecisionMaker += 1;
-        if (lead.decisionMaker?.email) stats.withDecisionMakerEmail += 1;
-        if (lead.phone) stats.withPhone += 1;
-        if (lead.decisionMaker?.linkedin) stats.withLinkedIn += 1;
+        countLead(stats, lead);
         const id = await leadsRepo.insert(job.workspaceUuid, job.id, lead);
-        emit({ type: 'lead', lead: { id, ...lead } });
+        emit({ type: 'lead', lead: slimLead({ id, ...lead }) });
         pushStats();
       }));
     };
@@ -235,6 +279,7 @@ async function runJob(job) {
       log(`OpenStreetMap: ${places.length} places`);
       for (const p of places) { if (shouldStopDiscovery()) break; await onPlace(p, 'openstreetmap'); }
     }
+    if (stats.outsideCountry) log(`left out ${stats.outsideCountry} places outside ${country}`);
     log('Discovery finished, waiting for enrichment');
     // Stop waiting as soon as the target is met; leftover in-flight lookups are discarded.
     const allDone = Promise.all(tasks);
@@ -257,8 +302,8 @@ async function runJob(job) {
     log(`Job failed: ${e.message}`);
     emit({ type: 'status', status: 'failed', error: e.message });
   } finally {
-    // Keep logs around briefly for late viewers, then free memory.
-    setTimeout(() => live.delete(job.id), 10 * 60 * 1000).unref?.();
+    // Keep logs around briefly for late viewers, then free memory (unless a re-enrich took the entry over).
+    setTimeout(() => { if (live.get(job.id) === l) live.delete(job.id); }, 10 * 60 * 1000).unref?.();
   }
 }
 
@@ -457,6 +502,147 @@ async function runLenderJob(job) {
     emit({ type: 'status', status: 'failed', error: e.message });
   } finally {
     if (memTimer) clearInterval(memTimer);
-    setTimeout(() => live.delete(job.id), 10 * 60 * 1000).unref?.();
+    setTimeout(() => { if (live.get(job.id) === l) live.delete(job.id); }, 10 * 60 * 1000).unref?.();
+  }
+}
+
+// ---------- re-enrich saved search leads in place (job kind "reenrich") ----------
+// Runs the business engine again on a finished search's saved leads, without discovery. Shares the one queue with
+// searches and lender runs. Never takes from the daily lead quota (no new leads are made). Progress lives in the
+// search's stats.reenrich (app_jobs.stats jsonb, no new column); the search's own status is left as it was.
+
+const REENRICH_ACTIVE = ['queued', 'running'];
+
+/** Is a re-enrich of this search queued or running in this process? */
+export const reenrichActive = (jobId) => live.get(jobId)?.kind === 'reenrich' && live.get(jobId)?.active === true;
+
+/** The search as the API shows it: a re-enrich marked running that no longer runs (restart) is "interrupted". */
+export function withReenrichState(job) {
+  const r = job?.stats?.reenrich;
+  if (!r || !REENRICH_ACTIVE.includes(r.status) || reenrichActive(job.id)) return job;
+  return { ...job, stats: { ...job.stats, reenrich: { ...r, status: 'interrupted' } } };
+}
+
+/**
+ * Queue a re-enrich of one search. Returns { job } or { error, status }.
+ */
+export async function createReenrichJob({ workspaceUuid, jobId, createdBy }) {
+  const job = await jobsRepo.get(workspaceUuid, jobId);
+  if (!job) return { error: 'Search not found', status: 404 };
+  if (job.type === 'lender' || job.type === 'grok_discovery') return { error: 'Only business searches can be re-enriched here.', status: 400 };
+  if (['queued', 'running'].includes(job.status)) return { error: 'This search is still running. Re-enrich it when it has finished.', status: 409 };
+  if (reenrichActive(job.id)) return { error: 'A re-enrich of this search is already queued or running.', status: 409 };
+  const prev = live.get(job.id);
+  const entry = { emitter: prev?.emitter || new EventEmitter().setMaxListeners(50), cancelled: false, logs: prev?.logs || [], workspaceUuid, kind: 'reenrich', active: true };
+  live.set(job.id, entry);
+  const reenrich = { status: 'queued', queuedAt: new Date().toISOString(), by: createdBy || null, total: 0, done: 0, failed: 0 };
+  await jobsRepo.update(job.id, { stats: { ...(job.stats || {}), reenrich } });
+  queue.push({ id: job.id, type: 'reenrich', workspaceUuid, createdBy: createdBy || null });
+  entry.emitter.emit('event', { type: 'reenrich', reenrich });
+  pump();
+  return { job: withReenrichState(await jobsRepo.get(workspaceUuid, job.id)) };
+}
+
+async function cancelReenrich(jobId) {
+  const l = live.get(jobId);
+  if (!l || l.kind !== 'reenrich' || !l.active) return false;
+  l.cancelled = true;
+  const idx = queue.findIndex((j) => j.id === jobId && j.type === 'reenrich');
+  if (idx >= 0) {
+    queue.splice(idx, 1);
+    l.active = false;
+    const job = await col('jobs').findOne({ id: jobId });
+    const reenrich = { ...(job?.stats?.reenrich || {}), status: 'cancelled', finishedAt: new Date().toISOString() };
+    await jobsRepo.update(jobId, { stats: { ...(job?.stats || {}), reenrich } });
+    l.emitter.emit('event', { type: 'reenrich', reenrich });
+  }
+  return true;
+}
+
+/**
+ * Re-enrich one search's leads. item: { id (search job id), workspaceUuid }.
+ * deps (tests): { engine(lead, opts) -> { lead }, geocodeFn(location) -> geo, concurrency, timeoutMs }
+ */
+export async function runReenrichJob(item, deps = {}) {
+  const engine = deps.engine || runBusinessEngine;
+  const geocodeFn = deps.geocodeFn || geocode;
+  const l = live.get(item.id) || { emitter: new EventEmitter(), cancelled: false, logs: [], kind: 'reenrich', active: true };
+  if (!live.get(item.id)) live.set(item.id, l);
+  const emit = (e) => l.emitter.emit('event', e);
+  const log = (msg) => {
+    const entry = { t: new Date().toISOString(), msg: `re-enrich: ${String(msg).slice(0, 480)}` };
+    l.logs.push(entry); if (l.logs.length > 300) l.logs.shift();
+    emit({ type: 'log', ...entry });
+  };
+  const job = await col('jobs').findOne({ id: item.id });
+  if (!job) { l.active = false; return; }
+  const baseStats = job.stats || {};
+  const r = { status: 'running', startedAt: new Date().toISOString(), finishedAt: null, total: 0, done: 0, failed: 0, changed: 0, owners: 0, ownersConfirmed: 0, ownerEmails: 0, ownersReplaced: 0, guessedEmailsDropped: 0, outsideCountry: 0, country: null, spend: {} };
+  let last = 0;
+  const save = (force) => {
+    if (!force && Date.now() - last < 1000) return;
+    last = Date.now();
+    jobsRepo.update(job.id, { stats: { ...baseStats, reenrich: r } }).catch(() => {});
+    emit({ type: 'reenrich', reenrich: r });
+  };
+  try {
+    if (l.cancelled) { r.status = 'cancelled'; return; }
+    save(true);
+    const leads = await leadsRepo.byJob(job.workspaceUuid, job.id);
+    r.total = leads.length;
+    const geo = await Promise.resolve(geocodeFn(job.location)).catch(() => null);
+    const country = geo?.countryCode || majorityCountry(leads) || null;
+    r.country = country;
+    const city = String(job.location || '').split(',')[0].trim() || null;
+    const where = geo?.countryCode ? geo : (country ? { countryCode: country } : null);
+    log(`started: ${leads.length} saved leads of "${job.category}" in "${job.location}"${country ? ` (${country})` : ''}; no new discovery, the daily quota is not used`);
+    const opts = engineOptions(job.options || {});
+    const limit = pLimit(Math.max(1, deps.concurrency || config.enrichConcurrency));
+    const timeoutMs = deps.timeoutMs || ENRICH_TIMEOUT_MS;
+    await Promise.all(leads.map((old) => limit(async () => {
+      if (l.cancelled) return;
+      try {
+        const fresh = await withTimeout(Promise.resolve(engine(old, { country, city, spend: r.spend, ...opts })), timeoutMs, `timed out after ${Math.round(timeoutMs / 1000)}s`);
+        const merged = mergeReenriched(old, fresh.lead);
+        // Leads outside the searched country stay, but flagged (discovery used to let them in).
+        const listingPhone = (old.phones || []).find((p) => p.source === 'listing')?.e164 || null;
+        const out = where ? placeOutsideCountry({ address: old.address, phone: listingPhone, lat: old.lat, lng: old.lng }, where) : { outside: false };
+        merged.notes = (merged.notes || []).filter((n) => !/^outside the searched country/.test(n));
+        if (out.outside) {
+          merged.outsideCountry = true;
+          merged.notes.push(`outside the searched country (${country})${out.country ? `: in ${out.country}` : ''} - ${out.basis}`);
+          r.outsideCountry += 1;
+        } else delete merged.outsideCountry;
+        await leadsRepo.update(job.workspaceUuid, job.id, old.id, merged);
+        r.done += 1;
+        if (merged.decisionMaker) r.owners += 1;
+        if (merged.decisionMaker?.confirmed) r.ownersConfirmed += 1;
+        if (merged.decisionMaker?.email) r.ownerEmails += 1;
+        if (['replaced', 'removed'].includes(merged.reenrich?.ownerBefore)) r.ownersReplaced += 1;
+        if (merged.reenrich?.guessedEmailDropped) r.guessedEmailsDropped += 1;
+        if (JSON.stringify([old.decisionMaker?.name, old.email, old.phone]) !== JSON.stringify([merged.decisionMaker?.name, merged.email, merged.phone])) r.changed += 1;
+        emit({ type: 'lead', lead: slimLead({ ...merged, id: old.id }), replace: true });
+      } catch (e) {
+        r.failed += 1;
+        log(`${old.business}: ${String(e?.message || e).split('\n')[0]}`);
+      }
+      save();
+    })));
+    r.status = l.cancelled ? 'cancelled' : 'completed';
+    log(r.status === 'cancelled' ? `stopped after ${r.done} of ${r.total} leads`
+      : `done: ${r.done} of ${r.total} leads re-researched (${r.owners} with an owner, ${r.ownersConfirmed} confirmed, ${r.ownerEmails} real owner emails; ${r.guessedEmailsDropped} guessed owner emails dropped; ${r.ownersReplaced} old owners replaced or removed${r.outsideCountry ? `; ${r.outsideCountry} outside ${country}, flagged` : ''}${r.failed ? `; ${r.failed} failed` : ''})`);
+  } catch (e) {
+    r.status = 'failed'; r.error = String(e.message).slice(0, 300);
+    log(`failed: ${e.message}`);
+  } finally {
+    r.finishedAt = new Date().toISOString();
+    // The search's lead counters follow the re-researched leads (qualified and the quota are unchanged).
+    let counters = {};
+    try { counters = leadCounters(await leadsRepo.byJob(job.workspaceUuid, job.id)); } catch { /* keep the old counters */ }
+    await jobsRepo.update(job.id, { stats: { ...baseStats, ...counters, reenrich: r } }).catch(() => {});
+    emit({ type: 'stats', stats: { ...baseStats, ...counters, reenrich: r } });
+    emit({ type: 'reenrich', reenrich: r });
+    l.active = false;
+    setTimeout(() => { if (live.get(item.id) === l && !l.active) live.delete(item.id); }, 10 * 60 * 1000).unref?.();
   }
 }

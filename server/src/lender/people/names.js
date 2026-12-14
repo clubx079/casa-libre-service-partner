@@ -65,12 +65,21 @@ export function cleanPersonName(raw) {
 
 const COMPANY_WORD = /\b(llc|l\.l\.c|inc|corp|corporation|company|co\.|ltd|lp|llp|pllc|pa|trust|holdings?|capital|lending|funding|financial|mortgage|investments?|partners|group|properties|realty|services|management|ventures|fund|bank|associates|enterprises|registered|agent|agents|incorporating|solutions)\b/i;
 
-/** A real person's full name: first + last, no company words. */
+// Spanish / Portuguese company words ("Inmobiliaria Habitare S.A.", "Constructora Delta").
+const COMPANY_WORD_LATIN = /(?<![\p{L}\p{N}])(s\.?a\.?|s\.?r\.?l\.?|s\.?a\.?c\.?i\.?|ltda|inmobiliaria|constructora|desarrolladora|administradora|consultora|agencia|empresa|compa[ñn][ií]a|grupo|inversiones|propiedades|bienes ra[ií]ces|imobili[aá]ria)(?![\p{L}\p{N}])/iu;
+// A street address read as a name ("Avenida Santa Teresa", "Av. Mcal. López", "Calle Palma"): first word only,
+// since Torre / Plaza / Paseo are also surnames when they come later.
+const ADDRESS_FIRST = /^(avenida|av|avda|calle|ruta|barrio|edificio|edif|torre|plaza|pasaje|carretera|camino|boulevard|bulevar|colonia|residencial|urbanizaci[oó]n|rua|travessa|estrada|km|kil[oó]metro|esquina|local|piso|oficina|sucursal|galer[ií]a|centro|shopping|mall|parque|paseo|autopista|avenue|street|road|blvd|drive|suite|route|highway)\.?$/i;
+// Menu items, page titles and section headings read as a name ("Habitare Inicio Lotes"): any word.
+const NAV_WORD = /^(inicio|home|lotes?|propiedad(es)?|inmuebles?|contacto|cont[aá]ct[ae]nos|nosotros|qui[eé]nes|somos|servicios?|proyectos?|ventas?|alquiler(es)?|blog|noticias|galer[ií]a|men[uú]|ver|m[aá]s|leer|buscar|equipo|historia|misi[oó]n|visi[oó]n|valores|clientes|tasaciones|departamentos|terrenos|casas|oficinas|locales|comerciales|financiamiento|preguntas|frecuentes|portal|ingresar|registrarse|carrito|tienda|productos?|cat[aá]logo|ofertas|promociones|novedades|eventos|sucursales|ubicaci[oó]n|horarios|bienvenid[oa]s?|acerca|conozca|conoce|conhe[cç]a|sobre|ir|contenido|saltar|skip|principal|fundador[a]?|due[ñn][oa]|propietari[oa]|gerente|president[ea]|director[a]?|administrador[a]?|titular)$/i;
+
+/** A real person's full name: first + last, no company words, not an address, menu item or page title. */
 export function isPersonName(name) {
   const n = cleanPersonName(name);
-  if (!n || COMPANY_WORD.test(n)) return false;
+  if (!n || COMPANY_WORD.test(n) || COMPANY_WORD_LATIN.test(n)) return false;
   const words = n.split(' ');
   if (words.some((w) => /^(co|the|our|team|leadership|about|meet|staff|contact|founder|ceo)$/i.test(w))) return false;
+  if (ADDRESS_FIRST.test(words[0]) || words.some((w) => NAV_WORD.test(w.replace(/[.,:;]+$/, '')))) return false;
   // extract.js wants middle initials as "A."; "Iain A Whyte" is still a name.
   return looksLikeName(words.map((w) => (/^[A-Z]$/.test(w) ? w + '.' : w)).join(' '));
 }
@@ -146,7 +155,41 @@ const REGISTER_ONLY = [
 ];
 const NOT_LEADER = /\b(vice|vp|svp|evp|avp|assistant|associate|deputy|former|ex-|retired|intern|executive assistant|loan officer|principal (loan|broker|engineer|consultant|designer|underwriter|account)|of sales|of marketing|of operations|regional|branch)\b/i;
 
-/** { label, rank } for a leadership title, else null. opts.register: also accept LLC member/manager roles. */
+// Spanish / Portuguese leadership titles (businesses in Latin America). JS \b is ASCII-only, so accented words get
+// Unicode letter boundaries instead.
+const uw = (src) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${src})(?![\\p{L}\\p{N}])`, 'iu');
+const LEADERSHIP_LATIN = [
+  [uw('co-?fundador(?:a|es|as)?|fundador(?:a|es|as)?'), 'Founder', 100],
+  [uw('due[ñn][oa]s?|propietari[oa]s?|propriet[aá]ri[oa]s?'), 'Owner', 96],
+  [uw('director[a]? ejecutiv[oa]|diretor[a]? executiv[oa]'), 'CEO', 92],
+  [uw('director[a]? general|diretor[a]?[- ]geral|gerente general|gerente geral|soci[oa] (?:gerente|director[a]?|administrador[a]?|mayoritari[oa]|principal)|s[oó]ci[oa][- ](?:gerente|administrador[a]?|diretor[a]?)'), 'Managing Director', 90],
+  [uw('president[ea]'), 'President', 88],
+  [uw('titular'), 'Owner', 85],
+];
+// Only as the whole title ("Director", "Administradora"): "Director comercial" or "Administrador de sistemas" is staff.
+const LEADERSHIP_LATIN_ALONE = [
+  [/^(directora|diretora)$/i, 'Director', 80],
+  [/^(administrador[a]?(?: general)?)$/i, 'Administrator', 78],
+];
+// "Director" alone is a leader on a Spanish / Portuguese site only (an English "Director" is a staff title).
+const LEADERSHIP_LATIN_ALONE_LANG = [[/^(director|diretor)$/i, 'Director', 80]];
+const NOT_LEADER_LATIN = uw('vice-?president[ea]|vice|sub-?gerente|sub-?director[a]?|sub-?diretor[a]?|asistente|assistente|secretari[oa]|asesor[a]?|auxiliar|adjunt[oa]|coordinador[a]?|ex-?director[a]?|ex-?gerente|ex-?president[ea]|ex-?propietari[oa]|anterior|comercial|de ventas|de marketing|de operaciones|de sucursal|sucursal|regional|de proyectos|financier[oa]|t[eé]cnic[oa]|de arte|creativ[oa]|m[eé]dic[oa]|acad[eé]mic[oa]|de sistemas|de redes|de contenidos?|de propiedades|de obra|de recursos humanos|rrhh');
+// "Oficina principal", "Sucursal principal", "Página principal": the Spanish adjective "main", never a title.
+const PRINCIPAL_ADJ = uw('(?:oficina|sucursal|sede|casa|local|p[aá]gina|men[uú]|calle|avenida|entrada|direcci[oó]n|tel[eé]fono|n[uú]mero|contacto|escritorio|sal[oó]n|plato|categor[ií]a|foto|imagen|banner|men[uú]) principal');
+
+/** Site language from the business country (es / pt / en). */
+const LATIN_ES = new Set(['AR', 'BO', 'CL', 'CO', 'CR', 'CU', 'DO', 'EC', 'ES', 'GT', 'HN', 'MX', 'NI', 'PA', 'PE', 'PR', 'PY', 'SV', 'UY', 'VE', 'GQ']);
+const LATIN_PT = new Set(['BR', 'PT', 'AO', 'MZ']);
+export function langOfCountry(country) {
+  const c = String(country || 'US').toUpperCase();
+  return LATIN_ES.has(c) ? 'es' : LATIN_PT.has(c) ? 'pt' : 'en';
+}
+
+/**
+ * { label, rank } for a leadership title, else null. opts.register: also accept LLC member/manager roles.
+ * opts.lang ('es' / 'pt'): the site is Spanish / Portuguese, so "principal" is the adjective "main", not a title,
+ * and a bare "Director" counts as a leader.
+ */
 export function leadershipTitle(title, opts = {}) {
   const t = String(title || '').replace(/\s+/g, ' ').trim();
   if (!t || t.length > 120) return null;
@@ -155,8 +198,18 @@ export function leadershipTitle(title, opts = {}) {
     const best = t.split(/\s*[,/&]\s*/).map((p) => leadershipTitle(p, opts)).filter(Boolean).sort((a, b) => b.rank - a.rank)[0];
     return best || null;
   }
-  if (NOT_LEADER.test(t)) return null;
-  for (const [re, label, rank] of LEADERSHIP) if (re.test(t)) return { label, rank };
+  if (NOT_LEADER.test(t) || NOT_LEADER_LATIN.test(t)) return null;
+  const latin = opts.lang === 'es' || opts.lang === 'pt';
+  for (const [re, label, rank] of LEADERSHIP) {
+    if (!re.test(t)) continue;
+    // "principal" on a Spanish / Portuguese site, or "Oficina principal" anywhere: not a title.
+    if (label === 'Principal' && (latin || PRINCIPAL_ADJ.test(t))) continue;
+    return { label, rank };
+  }
+  for (const [re, label, rank] of LEADERSHIP_LATIN) if (re.test(t)) return { label, rank };
+  const bare = t.replace(/[.:;,]+$/, '').trim();
+  for (const [re, label, rank] of LEADERSHIP_LATIN_ALONE) if (re.test(bare)) return { label, rank };
+  if (latin) for (const [re, label, rank] of LEADERSHIP_LATIN_ALONE_LANG) if (re.test(bare)) return { label, rank };
   if (opts.register) for (const [re, label, rank] of REGISTER_ONLY) if (re.test(t)) return { label, rank };
   return null;
 }
@@ -169,8 +222,8 @@ export function splitFirstLast(name) {
 /** How many distinct leadership roles a title names ("Managing Partner & Co-Founder" -> 2). Tie-break only. */
 export function leadershipRoleCount(title) {
   const t = String(title || '');
-  if (NOT_LEADER.test(t)) return 0;
-  return LEADERSHIP.filter(([re]) => re.test(t)).length;
+  if (NOT_LEADER.test(t) || NOT_LEADER_LATIN.test(t)) return 0;
+  return LEADERSHIP.filter(([re]) => re.test(t)).length + LEADERSHIP_LATIN.filter(([re]) => re.test(t)).length;
 }
 
 /**

@@ -64,6 +64,10 @@ export function workspaceApi(uuid, token) {
     jobs: () => r('/jobs'),
     job: (id) => r(`/jobs/${id}`),
     leads: (id) => r(`/jobs/${id}/leads`),
+    lead: (id, leadId) => r(`/jobs/${id}/leads/${encodeURIComponent(leadId)}`),
+    // Re-research a finished search's saved leads in place (workspace admins); no daily quota used.
+    reenrich: (id) => r(`/jobs/${id}/reenrich`, { method: 'POST' }),
+    reenrichMany: (jobIds) => r('/jobs/reenrich', { method: 'POST', body: { jobIds } }),
     createJob: (body) => r('/jobs', { method: 'POST', body }),
     cancel: (id) => r(`/jobs/${id}/cancel`, { method: 'POST' }),
     remove: (id) => r(`/jobs/${id}`, { method: 'DELETE' }),

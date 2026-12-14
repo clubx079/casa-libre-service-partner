@@ -29,8 +29,21 @@ const PATTERNS = [
   // "Jane Doe founded Acme Lending" / "co-founded"
   { re: new RegExp(`(${NAME})\\s+(?:${ci('co-founded')}|${ci('founded')}|${ci('started')}|${ci('launched')})\\s+(${COMPANY})`, 'g'), name: 1, title: null, company: 2, fixedTitle: 'Founder', side: 'head' },
 ];
+// Spanish / Portuguese statements on Latin American business sites:
+//   "Juan Pérez, fundador de Habitare"   "Habitare fue fundada en 2009 por Juan Pérez"   "nuestro fundador, Juan Pérez"
+const ROLE_ES = ['co-fundador', 'co-fundadora', 'cofundador', 'cofundadora', 'fundador', 'fundadora', 'propietario', 'propietaria',
+  'dueño', 'dueña', 'presidente', 'presidenta', 'director general', 'directora general', 'gerente general', 'socio fundador',
+  'socia fundadora', 'sócio-fundador', 'proprietário', 'diretor geral'].map(ci).join('|');
+const TITLE_ES = `(?:${ROLE_ES})(?:[ ]*(?:&|y|e|/|,)[ ]*(?:${ROLE_ES}))?`;
+const NAME_ES = "[A-ZÁÉÍÓÚÑ][a-záéíóúñü'’-]+(?: [A-Z]\\.?| [A-ZÁÉÍÓÚÑ][a-záéíóúñü'’-]+)? (?:(?:de|del|de la) )?[A-ZÁÉÍÓÚÑ][a-zA-Záéíóúñü'’-]+";
+const COMPANY_ES = "[A-Z0-9&ÁÉÍÓÚÑ][^,.;:!?()\\n]{2,60}";
+PATTERNS.push(
+  { re: new RegExp(`(${NAME_ES}),\\s+(?:${ci('nuestro')}\\s+|${ci('nuestra')}\\s+|${ci('el')}\\s+|${ci('la')}\\s+)?(${TITLE_ES})\\s+(?:${ci('de')}|${ci('del')}|${ci('en')}|${ci('da')}|${ci('do')})\\s+(${COMPANY_ES})`, 'g'), name: 1, title: 2, company: 3 },
+  { re: new RegExp(`(${COMPANY_ES}?)\\s+(?:${ci('fue')}\\s+|${ci('foi')}\\s+)?(?:${ci('fundada')}|${ci('fundado')}|${ci('creada')}|${ci('creado')})\\s+(?:${ci('en')}\\s+(?:${ci('el')}\\s+${ci('año')}\\s+)?\\d{4}\\s+)?${ci('por')}\\s+(${NAME_ES})`, 'g'), name: 2, title: null, company: 1, fixedTitle: 'Fundador', side: 'tail' },
+);
 // "our founder, Jane Doe" / "Our President, J. Glenn Lee": the page's own company by definition.
 const OUR = new RegExp(`\\b${ci('our')}\\s+(${TITLE}),?\\s+(${NAME})`, 'g');
+const OUR_ES = new RegExp(`(?:${ci('nuestro')}|${ci('nuestra')}|${ci('nosso')}|${ci('nossa')})\\s+(${TITLE_ES}),?\\s+(${NAME_ES})`, 'g');
 const words = (s) => String(s || '').toLowerCase().replace(/&/g, ' and ').match(/[a-z0-9]+/g) || [];
 const SUFFIX_WORD = /^(llc|inc|corp|co|company|ltd|lp|group)$/;
 
@@ -75,7 +88,7 @@ export function findStatements(text, ctx = {}) {
     if (FORMER.test(t.slice(Math.max(0, at - 30), at + quote.length))) return;
     const prev = out.find((o) => o.name === name);
     if (prev) { if ((leadershipTitle(title)?.rank || 0) > (leadershipTitle(prev.title)?.rank || 0)) prev.title = title; return; }
-    out.push({ name, title: title.replace(/\b([a-z])/g, (c) => c.toUpperCase()).replace(/\bCeo\b/g, 'CEO'), quote: quote.replace(/\s+/g, ' ').trim().slice(0, 200) });
+    out.push({ name, title: title.replace(/(^|[\s/&-])([a-záéíóúñ])/g, (m0, p1, c) => p1 + c.toUpperCase()).replace(/\bCeo\b/g, 'CEO'), quote: quote.replace(/\s+/g, ' ').trim().slice(0, 200) });
   };
   for (const p of PATTERNS) {
     for (const m of t.matchAll(p.re)) {
@@ -86,5 +99,6 @@ export function findStatements(text, ctx = {}) {
     }
   }
   if (ctx.own) for (const m of t.matchAll(OUR)) add(m[2], m[1], m[0], m.index);
+  if (ctx.own) for (const m of t.matchAll(OUR_ES)) add(m[2], m[1], m[0], m.index);
   return out;
 }

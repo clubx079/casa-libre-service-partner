@@ -40,6 +40,8 @@ export function cleanEmail(raw) {
   if (/^[0-9a-f]{20,}$/.test(local)) return null; // tracking ids (sentry etc.)
   if (/@\d+x\./.test(e) || domain.includes('..') || local.length > 64) return null;
   if (/^(user|name|your|yourname|firstname|first\.last|john\.doe|jane\.doe|email)$/.test(local)) return null;
+  // Typos like "name@gmail.com.py": Gmail / iCloud have no country domains, so the mail can never arrive.
+  if (/^(gmail|googlemail|icloud|me|mac)\.com\.[a-z]{2}$/.test(domain)) return null;
   return e;
 }
 
@@ -135,17 +137,18 @@ export function extractSocials($) {
 
 // ---------- people (owners / founders / decision makers) ----------
 
+// Spanish / Portuguese titles are included (businesses in Latin America): fundador, dueño, propietario, gerente general...
 const TITLE_RANKS = [
-  [/\b(co-?\s?founder|founder|founding (partner|director))\b/i, 'Founder', 100],
-  [/\b(owner|co-?owner|proprietor|propietario|inhaber)\b/i, 'Owner', 95],
-  [/\b(ceo|chief executive( officer)?)\b/i, 'CEO', 90],
-  [/\b(managing (director|partner)|general manager)\b/i, 'Managing Director', 85],
-  [/\bpresident\b/i, 'President', 82],
+  [/\b(co-?\s?founder|founder|founding (partner|director)|co-?fundador(a|es|as)?|fundador(a|es|as)?)\b/i, 'Founder', 100],
+  [/\b(owner|co-?owner|proprietor|propietari[oa]s?|propriet[aá]ri[oa]|due[ñn][oa]s?|titular|inhaber)\b/i, 'Owner', 95],
+  [/\b(ceo|chief executive( officer)?|director[a]? ejecutiv[oa]|diretor[a]? executiv[oa])\b/i, 'CEO', 90],
+  [/\b(managing (director|partner)|general manager|director[a]? general|diretor[a]? geral|gerente general|gerente geral|soci[oa] gerente)\b/i, 'Managing Director', 85],
+  [/\b(president|president[ea])\b/i, 'President', 82],
   [/\b(principal|senior partner|partner)\b/i, 'Partner', 75],
-  [/\b(director|head of|chief \w+ officer|cto|coo|cfo|cmo)\b/i, 'Director', 65],
+  [/\b(director|directora|diretor[a]?|head of|chief \w+ officer|cto|coo|cfo|cmo)\b/i, 'Director', 65],
   [/\b(DDS|DMD|MD|DVM|Esq|CPA)\b/, 'Professional', 55],
   [/\b(dentist|orthodontist|physician|surgeon|veterinarian|lawyer|attorney|architect)\b/i, 'Professional', 50],
-  [/\b(manager|office manager|practice manager)\b/i, 'Manager', 40],
+  [/\b(manager|office manager|practice manager|gerente|administrador[a]?)\b/i, 'Manager', 40],
 ];
 
 const NAME_STOPWORDS = new Set(('our team meet about the contact us home services service dental family clinic center centre ' +
@@ -163,17 +166,34 @@ const NAME_STOPWORDS = new Set(('our team meet about the contact us home service
   'payment basis legal injury personal free ideal borrower profile income client clients alabama alaska arizona ' +
   'arkansas california colorado connecticut delaware florida hawaii idaho illinois indiana iowa kansas kentucky ' +
   'louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada ohio ' +
-  'oklahoma oregon pennsylvania tennessee utah vermont wisconsin wyoming jersey block technical data national big access site').split(' '));
+  'oklahoma oregon pennsylvania tennessee utah vermont wisconsin wyoming jersey block technical data national big access site ' +
+  // Spanish / Portuguese site words: street addresses ("Avenida Santa Teresa"), menus and page titles ("Habitare Inicio
+  // Lotes"), titles and places. Compared without accents.
+  'avenida av avda calle ruta barrio edificio edif pasaje carretera autopista esquina piso sucursal sucursales oficina ' +
+  'oficinas local locales galeria shopping paseo km kilometro rua travessa estrada bairro ' +
+  'inicio lote lotes propiedad propiedades inmueble inmuebles contacto contactanos contactenos nosotros quienes somos ' +
+  'sobre servicio servicios proyecto proyectos venta ventas alquiler alquileres noticias menu ver mas leer buscar empresa ' +
+  'equipo historia mision vision valores tasaciones inversiones departamentos terrenos casas comerciales financiamiento ' +
+  'preguntas frecuentes ingresar registrarse carrito tienda producto productos catalogo ofertas promociones novedades ' +
+  'eventos trabaja ubicacion horarios bienvenido bienvenidos principal inmobiliaria constructora desarrolladora ' +
+  'administradora agencia asuncion paraguay bolivia uruguay venezuela salvador montevideo caracas ciudad ' +
+  'fundador fundadora cofundador cofundadora propietario propietaria dueno duena gerente presidente presidenta directora ' +
+  'director administrador titular socio socia').split(' '));
 
-const NAME_TOKEN = /^(?:[A-Z][a-z'’\-]{1,20}|[A-Z]\.|Mc[A-Z][a-z]+|O'[A-Z][a-z]+)$/;
+const NAME_TOKEN = /^(?:[A-ZÀ-ÖØ-Þ][a-zß-öø-ÿ'’\-]{1,20}|[A-Z]\.|Mc[A-Z][a-z]+|O'[A-Z][a-z]+)$/;
+// Lowercase name particles inside Spanish / Portuguese / Dutch names ("María de los Ángeles Pérez").
+const NAME_PARTICLE = /^(de|del|la|las|los|da|do|dos|das|y|e|van|von|der)$/;
+const plain = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\.$/, '');
 
 export function looksLikeName(s) {
   if (!s) return false;
   const cleaned = s.replace(/^(dr|mr|mrs|ms|miss|prof)\.?\s+/i, '').replace(/,?\s+(jr|sr|ii|iii|iv)\.?$/i, '').trim();
-  const tokens = cleaned.split(/\s+/);
-  if (tokens.length < 2 || tokens.length > 4) return false;
+  const all = cleaned.split(/\s+/);
+  // Particles only between name words, never first or last.
+  const tokens = all.filter((t, i) => !(i > 0 && i < all.length - 1 && NAME_PARTICLE.test(t)));
+  if (tokens.length < 2 || tokens.length > 4 || all.length > 6) return false;
   if (!tokens.every((t) => NAME_TOKEN.test(t))) return false;
-  if (tokens.some((t) => NAME_STOPWORDS.has(t.toLowerCase().replace(/\.$/, '')))) return false;
+  if (tokens.some((t) => NAME_STOPWORDS.has(plain(t)))) return false;
   if (tokens.filter((t) => t.length > 2).length < 2) return false;
   if (new Set(tokens.map((t) => t.toLowerCase())).size < tokens.length) return false; // "Graham Paul Graham"
   return true;
@@ -269,10 +289,10 @@ export function extractPeople($, text) {
   });
 
   // 4. Free text: "Jane Doe, Founder" / "Founder Jane Doe" / "Owner: Jane Doe"
-  const NAME = "((?:Dr\\.?\\s)?[A-Z][a-z'’\\-]+(?:\\s[A-Z]\\.)?(?:\\s[A-Z][a-z'’\\-]+){1,2})";
-  const TITLE = '(co-?founder|founder|owner|co-?owner|ceo|chief executive officer|president|managing director|managing partner|principal|proprietor)';
+  const NAME = "((?:Dr\\.?\\s)?[A-ZÁÉÍÓÚÑ][a-záéíóúñü'’\\-]+(?:\\s[A-Z]\\.)?(?:\\s[A-ZÁÉÍÓÚÑ][a-záéíóúñü'’\\-]+){1,2})";
+  const TITLE = '(co-?founder|founder|owner|co-?owner|ceo|chief executive officer|president|managing director|managing partner|principal|proprietor|[Ff]undador[a]?|[Cc]o-?fundador[a]?|[Pp]ropietari[oa]|[Dd]ue[ñn][oa]|[Pp]resident[ea]|[Gg]erente [Gg]eneral|[Dd]irector[a]? [Gg]eneral)';
   const t = (text || '').replace(/\s+/g, ' ');
-  for (const m of t.matchAll(new RegExp(`${NAME}\\s?(?:,|-|–|—|\\||is the|is our|,? our|,? the)\\s?(?:and\\s)?((?:co-?founder|founder|owner|ceo|president|managing director|principal|proprietor)(?:\\s(?:&|and)\\s\\w+)?)`, 'gi'))) add(m[1], m[2], 'text');
+  for (const m of t.matchAll(new RegExp(`${NAME}\\s?(?:,|-|–|—|\\||is the|is our|,? our|,? the)\\s?(?:and\\s)?((?:co-?founder|founder|owner|ceo|president|managing director|principal|proprietor|co-?fundador[a]?|fundador[a]?|propietari[oa]|due[ñn][oa]|president[ea]|gerente general|director[a]? general)(?:\\s(?:&|and|y)\\s\\w+)?)`, 'gi'))) add(m[1], m[2], 'text');
   for (const m of t.matchAll(new RegExp(`\\b${TITLE}(?:\\s(?:&|and)\\s\\w+)?\\s?(?:,|:|-|–|—)?\\s?${NAME}`, 'g'))) add(m[2], m[1], 'text');
   // "Jane Doe and John Roe founded ..." -> both are co-founders, not only the name next to the verb.
   for (const m of t.matchAll(new RegExp(`${NAME}\\s(?:and|&)\\s${NAME}\\s(?:co-?)?(?:founded|started|established|opened)\\s`, 'g'))) {

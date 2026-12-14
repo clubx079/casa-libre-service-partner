@@ -8,10 +8,11 @@ import { robotsAllowed } from './robots.js';
 
 const BLOCK_PAGE = /your access to this site has been limited|attention required! \| cloudflare|<title>\s*just a moment|access denied|request unsuccessful\. incapsula|checking your browser before accessing|sucuri website firewall|are you a robot/i;
 
-const TEAM_PATH = /\b(about|about-us|team|our-team|leadership|management|our-people|people|founders?|principals?|meet-[a-z-]+|who-we-are|our-story|executives?|bios?)\b/i;
-const TEAM_LABEL = /^(about|about us|our team|team|leadership|management|our people|meet the team|meet our team|who we are|our story|our founders?|founders?|principals|executives|company)$/i;
-const CONTACT_HINT = /\b(contact|contact-us|get-in-touch|reach-us)\b/i;
-const SKIP_LINK = /\b(loans?|loan-[a-z-]+|products?|programs?|rates|blog|news|article|articles|posts?|testimonials?|reviews?|press|media|careers?|jobs|apply|application|calculators?|faq|privacy|terms|login|log-in|sign-in|portal|category|tag|author|wp-content|wp-json|feed|cart|shop|events?|webinars?|podcasts?|videos?|resources|glossary|guides?)\b|\.(pdf|jpe?g|png|gif|zip|docx?)$/i;
+// Spanish / Portuguese pages too: nosotros, quienes-somos, sobre-nosotros, equipo, empresa, historia, quem-somos.
+const TEAM_PATH = /\b(about|about-us|team|our-team|leadership|management|our-people|people|founders?|principals?|meet-[a-z-]+|who-we-are|our-story|executives?|bios?|nosotros|qui[eé]nes-?somos|sobre-nosotros|sobre-nos|quem-somos|equipo|nuestro-equipo|equipe|nossa-equipe|la-empresa|empresa|historia|hist[oó]ria|directorio|fundadores?|staff)\b/i;
+const TEAM_LABEL = /^(about|about us|our team|team|leadership|management|our people|meet the team|meet our team|who we are|our story|our founders?|founders?|principals|executives|company|nosotros|qui[eé]nes somos|sobre nosotros|nuestro equipo|equipo|la empresa|empresa|historia|nuestra historia|quem somos|sobre n[oó]s|nossa equipe|equipe|a empresa)$/i;
+const CONTACT_HINT = /\b(contact|contact-us|get-in-touch|reach-us|contacto|contactanos|cont[aá]ctenos|contactenos|contato|fale-conosco)\b/i;
+const SKIP_LINK = /\b(loans?|loan-[a-z-]+|products?|programs?|rates|blog|news|article|articles|posts?|testimonials?|reviews?|press|media|careers?|jobs|apply|application|calculators?|faq|privacy|terms|login|log-in|sign-in|portal|category|tag|author|wp-content|wp-json|feed|cart|shop|events?|webinars?|podcasts?|videos?|resources|glossary|guides?|noticias|novedades|productos?|propiedades|inmuebles|categoria|etiqueta|tienda|carrito|privacidad|terminos|politicas?|trabaja-con-nosotros|bolsa-de-trabajo|empleos?)\b|\.(pdf|jpe?g|png|gif|zip|docx?)$/i;
 
 export function normalizeWebsite(website) {
   if (!website) return null;
@@ -35,17 +36,19 @@ export function pickPeopleLinks(html, baseUrl) {
     u.hash = ''; u.search = '';
     if (u.pathname === '/' || u.pathname === base.pathname) return;
     const label = $(a).text().replace(/\s+/g, ' ').trim().toLowerCase();
-    const hay = `${u.pathname.replace(/[_/]+/g, ' ')} ${label}`.toLowerCase();
-    if (SKIP_LINK.test(u.pathname)) return;
+    let path = u.pathname;
+    try { path = decodeURIComponent(u.pathname); } catch { /* keep the encoded path */ }
+    const hay = `${path.replace(/[_/]+/g, ' ')} ${label}`.toLowerCase();
+    if (SKIP_LINK.test(path)) return;
     const depth = u.pathname.split('/').filter(Boolean).length;
     // Keep the URL as the site links it: some servers drop the connection on the slash-less form.
     const key = u.toString();
     const twin = key.endsWith('/') ? key.replace(/\/$/, '') : key + '/';
     if (contact.has(twin) || team.has(twin)) return;
     if (CONTACT_HINT.test(hay)) contact.set(key, Math.min(contact.get(key) ?? 99, depth));
-    else if (TEAM_PATH.test(u.pathname.replace(/[_/]+/g, ' ')) || TEAM_LABEL.test(label)) {
+    else if (TEAM_PATH.test(path.replace(/[_/]+/g, ' ')) || TEAM_LABEL.test(label)) {
       // Strong words (team/leadership/founder) beat a generic "about".
-      const strong = /\b(team|leadership|management|people|founders?|principals?|meet|executives?|bios?)\b/i.test(hay) ? 0 : 1;
+      const strong = /\b(team|leadership|management|people|founders?|principals?|meet|executives?|bios?|equipo|nuestro-equipo|equipe|directorio|fundadores?|staff)\b/i.test(hay) ? 0 : 1;
       const score = strong * 10 + depth;
       team.set(key, Math.min(team.get(key) ?? 99, score));
     }
@@ -53,6 +56,10 @@ export function pickPeopleLinks(html, baseUrl) {
   const sorted = (m) => [...m.entries()].sort((a, b) => a[1] - b[1]).map(([u]) => u);
   return { team: sorted(team), contact: sorted(contact) };
 }
+
+// Site language from the record's country (Spanish / Portuguese paths and labels for Latin American businesses).
+const LATIN_ES = /^(AR|BO|CL|CO|CR|CU|DO|EC|ES|GT|HN|MX|NI|PA|PE|PR|PY|SV|UY|VE|GQ)$/;
+const latinLang = (lender) => lender?.lang || (LATIN_ES.test(String(lender?.country || '').toUpperCase()) ? 'es' : /^(BR|PT|AO|MZ)$/.test(String(lender?.country || '').toUpperCase()) ? 'pt' : 'en');
 
 const offlineRun = (opts) => Boolean(opts.offline) || process.env.LENDER_OFFLINE === '1';
 // Browser rendering of JS-built pages: on by default in real runs, off when a test injects its own fetcher
@@ -112,7 +119,7 @@ async function loadPage(url, opts, why = {}) {
   return rendered && rendered.text.length > (page?.text.length || 0) ? rendered : page;
 }
 
-const STRONG_TEAM = /\b(team|our-team|leadership|management|our-people|people|founders?|principals?|meet-[a-z-]+|executives?|bios?|who-we-are|our-story|about-us|about)\b/i;
+const STRONG_TEAM = /\b(team|our-team|leadership|management|our-people|people|founders?|principals?|meet-[a-z-]+|executives?|bios?|who-we-are|our-story|about-us|about|nosotros|qui[eé]nes-?somos|sobre-nosotros|quem-somos|equipo|nuestro-equipo|equipe|empresa|la-empresa|historia|directorio|fundadores?|staff)\b/i;
 const locs = (xml) => [...String(xml || '').matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)\s*(?:\]\]>)?\s*<\/loc>/gi)].map((m) => m[1].replace(/&amp;/g, '&'));
 
 /**
@@ -141,9 +148,11 @@ export async function sitemapTeamUrls(homeUrl, opts = {}) {
     let u;
     try { u = new URL(raw); } catch { continue; }
     if (!sameSite(u.hostname, base.hostname) || SKIP_LINK.test(u.pathname)) continue;
-    const segs = u.pathname.split('/').filter(Boolean);
+    let pth = u.pathname;
+    try { pth = decodeURIComponent(pth); } catch { /* encoded */ }
+    const segs = pth.split('/').filter(Boolean);
     if (!segs.length || segs.length > 2 || !STRONG_TEAM.test(segs.join(' '))) continue;
-    const strong = /\b(team|leadership|management|people|founders?|principals?|meet|executives?|bios?)\b/i.test(segs.join(' ')) ? 0 : 1;
+    const strong = /\b(team|leadership|management|people|founders?|principals?|meet|executives?|bios?|equipo|nuestro-equipo|equipe|directorio|fundadores?|staff)\b/i.test(segs.join(' ')) ? 0 : 1;
     scored.push([u.toString(), strong * 10 + segs.length]);
   }
   return [...new Map(scored.map(([u, sc]) => [u.replace(/\/$/, ''), [u, sc]])).values()].sort((a, b) => a[1] - b[1]).map(([u]) => u);
@@ -184,7 +193,7 @@ export async function loadLenderSite(lender, opts = {}) {
   for (const u of links.team.slice(0, max)) await tryTeam(u);
   // Menus often link only "About"; the leadership page may exist only in the sitemap.
   if (out.team.length < max && !opts.noSitemap) {
-    const strongInMenu = links.team.some((u) => /\b(team|leadership|management|people|founders?|principals?|meet|executives?|bios?)\b/i.test(new URL(u).pathname));
+    const strongInMenu = links.team.some((u) => /\b(team|leadership|management|people|founders?|principals?|meet|executives?|bios?|equipo|nuestro-equipo|equipe|directorio|fundadores?|staff)\b/i.test(new URL(u).pathname));
     if (!strongInMenu) {
       for (const u of (await sitemapTeamUrls(home.url, opts).catch(() => [])).slice(0, 4)) {
         if (await tryTeam(u)) out.fromSitemap.push(u);
@@ -192,9 +201,16 @@ export async function loadLenderSite(lender, opts = {}) {
       }
     }
   }
+  const lang = latinLang(lender);
   if (!out.team.length) {
     const base = new URL(home.url);
-    for (const p of ['/about', '/about-us', '/team', '/our-team', '/leadership']) await tryTeam(new URL(p, base).toString());
+    // Spanish / Portuguese sites: their own paths first (the English ones are still tried after).
+    const paths = lang === 'es' ? ['/nosotros', '/quienes-somos', '/sobre-nosotros', '/empresa', '/equipo']
+      : lang === 'pt' ? ['/quem-somos', '/sobre', '/sobre-nos', '/empresa', '/equipe'] : [];
+    for (const p of [...paths, '/about', '/about-us', '/team', '/our-team', '/leadership']) {
+      if (out.team.length >= (lang === 'en' ? max : 1)) break;
+      await tryTeam(new URL(p, base).toString());
+    }
   }
   for (const u of links.contact.slice(0, 1)) {
     const p = await loadPage(u, opts);
@@ -203,7 +219,9 @@ export async function loadLenderSite(lender, opts = {}) {
   // No contact link in the menu (or it failed): the usual contact paths, once.
   if (!out.contact.length && !opts.noContactProbe) {
     const base = new URL(home.url);
-    for (const path of ['/contact-us', '/contact']) {
+    const contactPaths = lang === 'es' ? ['/contacto', '/contactenos', '/contact']
+      : lang === 'pt' ? ['/contato', '/fale-conosco', '/contact'] : ['/contact-us', '/contact'];
+    for (const path of contactPaths) {
       const u = new URL(path, base).toString();
       if (tried.has(key(u))) continue;
       tried.add(key(u));

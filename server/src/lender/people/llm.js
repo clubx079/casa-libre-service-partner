@@ -94,7 +94,9 @@ export function groundPeople(answer, pageText) {
 export async function checkTeamText(company, pageText, opts = {}) {
   const text = String(pageText || '').replace(/\s+/g, ' ').slice(0, 9000);
   if (text.length < 80) return [];
-  const prompt = `Below is text from the About/Team page of the lending company "${company}".
+  // Business leads (searches) get "the company"; lender runs keep their exact prompt (its answers are cached by prompt).
+  const what = opts.kind === 'business' ? 'the company' : 'the lending company';
+  const prompt = `Below is text from the About/Team page of ${what} "${company}".${opts.kind === 'business' ? ' The page may be in Spanish or Portuguese; give titles as the page writes them.' : ''}
 List ONLY people the text explicitly presents as owners, founders, executives, partners or staff OF THIS COMPANY, with the title the text gives them.
 Do NOT include: testimonial or review authors, clients, borrowers, investors quoted, blog/article authors, people from other companies, people only mentioned in passing.
 For each person give "quote": a short exact copy (under 120 characters) of the page text that shows their name and title.

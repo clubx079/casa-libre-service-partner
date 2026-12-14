@@ -32,6 +32,22 @@ export function leadQuality(lender) {
 }
 
 /**
+ * Business leads (searches, src/business/engine.js) have no lender type, score or grade: paid checks
+ * (MillionVerifier on owner addresses, Claude team-page checks) need only: not blocked, an own website domain,
+ * and a site that loads. Returns { good, reason }.
+ */
+export function businessLeadQuality(rec) {
+  if (!rec) return { good: false, reason: 'no lead' };
+  if (rec.blocked) return { good: false, reason: `blocked: ${rec.blocked}` };
+  if (!rec.domain) return { good: false, reason: 'no own website domain' };
+  if (rec.signals?.site?.reachable === false) return { good: false, reason: 'website does not load' };
+  return { good: true, reason: null };
+}
+
+/** The gate for this kind of record (business search lead or lender). */
+export const leadQualityFor = (rec) => (rec?.kind === 'business' ? businessLeadQuality(rec) : leadQuality(rec));
+
+/**
  * Should this lead get DataForSEO? `score` = computeScore() result for the lead now ({ grade, points, caps }).
  * Returns { ok, reason }.
  */
