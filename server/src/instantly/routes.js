@@ -2,15 +2,16 @@
 // Env: INSTANTLY_API_KEY (the workspace's API key), INSTANTLY_WORKSPACE_UUID (optional: the one Lead Gen
 // workspace that may see and change it; empty = every workspace). Read at request time.
 // Reading is open to the workspace's users; every change (warm-up on/off, settings, pause/resume) is owner-only.
-// Instantly is used for WARM-UP ONLY: no route here creates, launches or sends a campaign.
+// Instantly is used for WARM-UP ONLY: no route here creates, launches or sends a campaign. Campaigns that exist in
+// Instantly are only listed (read-only), so the Campaigns page shows what was sent.
 import express from 'express';
 import { requireOwner } from '../auth.js';
-import { shapeAccount, summarizeAccounts, shapeVitals, warmupPatch, RECOMMENDED, INCREMENTS } from './view.js';
+import { shapeAccount, summarizeAccounts, shapeVitals, warmupPatch, RECOMMENDED, INCREMENTS, shapeCampaign, shapeSentEmail } from './view.js';
 
 const BASE = 'https://api.instantly.ai/api/v2';
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const cache = new Map(); // key -> { at, value }
-const TTL = { accounts: 60e3, vitals: 15 * 60e3, guard: 5 * 60e3 };
+const TTL = { accounts: 60e3, vitals: 15 * 60e3, guard: 5 * 60e3, campaigns: 60e3 };
 const cached = async (key, ttl, fn, force) => {
   const hit = cache.get(key);
   if (!force && hit && Date.now() - hit.at < ttl) return hit.value;
@@ -56,6 +57,8 @@ export function instantlyClient(apiKey, fetchImpl = globalThis.fetch) {
     vitals: (emails) => call('POST', '/accounts/test/vitals', { accounts: emails }),
     dailyAnalytics: (emails, start) => call('GET', `/accounts/analytics/daily?${new URLSearchParams([['start_date', start], ...emails.map((e) => ['emails', e])])}`),
     campaigns: () => call('GET', '/campaigns?limit=100'),
+    campaignAnalytics: () => call('GET', '/campaigns/analytics'),
+    campaignEmails: (id) => call('GET', `/emails?${new URLSearchParams({ campaign_id: id, limit: '50' })}`),
     enableWarmup: (emails) => call('POST', '/accounts/warmup/enable', { emails }),
     disableWarmup: (emails) => call('POST', '/accounts/warmup/disable', { emails }),
     patch: (email, body) => call('PATCH', `/accounts/${encodeURIComponent(email)}`, body),
@@ -140,6 +143,30 @@ export function instantlyRouter({ fetchImpl } = {}) {
       const guard = await cached(req.cacheKey + 'guard', TTL.guard, () => loadGuard(req.instantly, data.accounts.map((a) => a.email)), force);
       const vitals = cache.get(req.cacheKey + 'vitals')?.value || null;
       res.json({ configured: true, fetchedAt: data.fetchedAt, accounts: data.accounts, summary: data.summary, guard, vitals, settings: settingsOut() });
+    } catch (e) { fail(res, e); }
+  }));
+
+  // Campaigns in Instantly, read-only: settings + counts. Nothing here creates, edits or launches one.
+  r.get('/campaigns', wrap(async (req, res) => {
+    try {
+      const value = await cached(req.cacheKey + 'campaigns', TTL.campaigns, async () => {
+        const [camps, stats] = await Promise.all([req.instantly.campaigns(), req.instantly.campaignAnalytics().catch(() => [])]);
+        const byId = new Map((Array.isArray(stats) ? stats : []).map((a) => [a.campaign_id, a]));
+        const campaigns = (camps?.items || []).map((c) => shapeCampaign(c, byId.get(c.id)))
+          .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+        return { campaigns, fetchedAt: new Date().toISOString() };
+      }, req.query.refresh === '1');
+      res.json(value);
+    } catch (e) { fail(res, e); }
+  }));
+
+  // The emails one campaign sent (no bodies).
+  r.get('/campaigns/:id/emails', wrap(async (req, res) => {
+    try {
+      const camps = (await req.instantly.campaigns())?.items || [];
+      if (!camps.some((c) => c.id === req.params.id)) return res.status(404).json({ error: 'Not a campaign of this Instantly workspace.' });
+      const page = await req.instantly.campaignEmails(req.params.id);
+      res.json({ emails: (page?.items || []).map(shapeSentEmail) });
     } catch (e) { fail(res, e); }
   }));
 

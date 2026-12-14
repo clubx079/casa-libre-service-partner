@@ -4,8 +4,9 @@ import { dateTime, num } from '../../format.js'
 import { dropItem, newId } from './store.js'
 import { TableCard } from './shared.jsx'
 import { audienceText, cellClass, LAUNCH_BLOCKED, removeClass, rowClass } from './model.js'
+import InstantlyCampaigns from './InstantlyCampaigns.jsx'
 
-export default function Campaigns({ state, update, base }) {
+export default function Campaigns({ state, update, base, api }) {
   const { campaigns, lists } = state
   const root = `${base}/email/campaigns`
 
@@ -47,6 +48,8 @@ export default function Campaigns({ state, update, base }) {
           </tr>
         ))}
       </TableCard>
+
+      <InstantlyCampaigns api={api} />
     </Page>
   )
 }

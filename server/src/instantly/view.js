@@ -188,3 +188,46 @@ export function warmupPatch(input = {}, current = {}) {
   if (!Object.keys(w.advanced).length) delete w.advanced;
   return { body: { warmup: w }, errors };
 }
+
+// ---- campaigns (read-only view of what exists in Instantly) ----
+export const CAMPAIGN_STATUS = {
+  0: { label: 'Draft', tone: 'neutral' }, 1: { label: 'Active', tone: 'ok' }, 2: { label: 'Paused', tone: 'warn' },
+  3: { label: 'Completed', tone: 'neutral' }, 4: { label: 'Running subsequences', tone: 'ok' },
+  [-99]: { label: 'Suspended', tone: 'bad' }, [-1]: { label: 'Accounts unhealthy', tone: 'bad' }, [-2]: { label: 'Bounce protection', tone: 'bad' },
+};
+
+/** One Instantly campaign + its analytics row (GET /campaigns/analytics) for the Campaigns page. */
+export function shapeCampaign(c, a = {}) {
+  const st = CAMPAIGN_STATUS[c.status] || { label: `Status ${c.status}`, tone: 'neutral' };
+  const n = (v) => (v == null ? 0 : Number(v) || 0);
+  return {
+    id: c.id,
+    name: c.name || 'Untitled',
+    status: st.label,
+    statusTone: st.tone,
+    from: Array.isArray(c.email_list) ? c.email_list : [],
+    steps: (c.sequences?.[0]?.steps || []).length,
+    subject: c.sequences?.[0]?.steps?.[0]?.variants?.[0]?.subject || null,
+    leads: n(a.leads_count),
+    contacted: n(a.contacted_count),
+    sent: n(a.emails_sent_count),
+    opens: c.open_tracking ? n(a.open_count_unique ?? a.open_count) : null,
+    replies: n(a.reply_count_unique ?? a.reply_count),
+    bounced: n(a.bounced_count),
+    tracking: { opens: Boolean(c.open_tracking), links: Boolean(c.link_tracking), textOnly: Boolean(c.text_only) },
+    createdAt: c.timestamp_created || null,
+    updatedAt: c.timestamp_updated || null,
+  };
+}
+
+/** A sent email (GET /emails) without its body: who, from, subject, when. */
+export function shapeSentEmail(e) {
+  return {
+    id: e.id,
+    from: e.from_address_email || e.eaccount || null,
+    to: (Array.isArray(e.to_address_email_list) ? e.to_address_email_list.join(', ') : e.to_address_email_list) || e.lead || null,
+    subject: e.subject || null,
+    sentAt: e.timestamp_email || e.timestamp_created || null,
+    kind: e.ue_type === 2 ? 'reply received' : e.ue_type === 1 || e.ue_type == null ? 'sent' : 'other',
+  };
+}

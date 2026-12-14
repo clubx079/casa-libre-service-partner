@@ -4,7 +4,7 @@ import { createFakePostgrest } from './helpers/fakePostgrest.js';
 import { config } from '../src/config.js';
 import { connect, disconnect } from '../src/db.js';
 import { createApp, seedAdmin } from '../src/app.js';
-import { shapeAccount, summarizeAccounts, domainHealth, shapeVitals, warmupPatch, toPct, fromPct } from '../src/instantly/view.js';
+import { shapeAccount, summarizeAccounts, domainHealth, shapeVitals, warmupPatch, toPct, fromPct, shapeCampaign, shapeSentEmail } from '../src/instantly/view.js';
 import { clearInstantlyCache } from '../src/instantly/routes.js';
 
 // ---------- pure helpers ----------
@@ -86,6 +86,7 @@ let app; const ws = {};
 const ADMIN = { email: 'admin@example.com', password: 'admin-pass-123' };
 const realFetch = globalThis.fetch;
 const calls = [];
+let campaignItems = [];
 const accounts = [
   { email: 'diego@outreach.com', status: 1, warmup_status: 0, provider_code: 2, stat_warmup_score: 0 },
   { email: 'camila@outreach.com', status: 1, warmup_status: 1, provider_code: 2, stat_warmup_score: 92, warmup: { limit: 10, increment: '1', reply_rate: 0.3 } },
@@ -103,7 +104,9 @@ function fakeInstantly(url, init = {}) {
   if (method === 'GET' && path.startsWith('/accounts/')) return json(accounts.find((a) => a.email === decodeURIComponent(path.split('/')[2])) || {});
   if (path === '/accounts/warmup-analytics') return json({ email_date_data: { 'camila@outreach.com': { '2026-12-19': { sent: 4, landed_inbox: 4, received: 4 } } }, aggregate_data: { 'camila@outreach.com': { sent: 4, landed_inbox: 4, health_score: 100 } } });
   if (path === '/accounts/test/vitals') return json({ success_list: [{ domain: 'outreach.com', allPass: true, mx: true, spf: true, dkim: true, dmarc: true }], failure_list: [] });
-  if (path === '/campaigns') return json({ items: [] });
+  if (path === '/campaigns') return json({ items: campaignItems });
+  if (path === '/campaigns/analytics') return json(campaignItems.map((c) => ({ campaign_id: c.id, leads_count: 1, contacted_count: 1, emails_sent_count: 1, reply_count_unique: 0, bounced_count: 0 })));
+  if (method === 'GET' && path === '/emails') return json({ items: u.searchParams.get('campaign_id') === 'c1' ? [{ id: 'e1', from_address_email: 'gabriela@outreach.com', to_address_email_list: 'omar@example.com', subject: 'Test', timestamp_email: '2026-12-14T14:30:34.000Z', ue_type: 1, body: { text: 'secret body' } }] : [] });
   if (path === '/accounts/warmup/enable' || path === '/accounts/warmup/disable') return json({ id: 'job1', status: 'pending' });
   if (method === 'PATCH') return json({ ok: true });
   if (/\/(pause|resume|mark-fixed)$/.test(path)) return json({ ok: true });
@@ -123,7 +126,7 @@ beforeAll(async () => {
   }
 }, 120000);
 
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); clearInstantlyCache(); calls.length = 0; });
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); clearInstantlyCache(); calls.length = 0; campaignItems = []; });
 afterAll(async () => { await disconnect(); });
 
 const as = (name) => ({ authorization: `Bearer ${ws[name].token}` });
@@ -194,6 +197,25 @@ describe('instantly routes', () => {
     expect((await request(app).post(url('Alpha', '/accounts/diego%40outreach.com/pause')).set(as('Alpha'))).body).toMatchObject({ ok: true, action: 'pause' });
     expect(calls.some((c) => c.path === '/accounts/diego%40outreach.com/pause' && c.method === 'POST')).toBe(true);
     expect((await request(app).post(url('Alpha', '/accounts/nobody%40x.com/resume')).set(as('Alpha'))).status).toBe(404);
+  });
+
+  it('lists Instantly campaigns read-only, with counts and the emails sent (no bodies)', async () => {
+    connected();
+    campaignItems = [{ id: 'c1', name: 'Test - one email', status: 1, email_list: ['gabriela@outreach.com'], text_only: true, open_tracking: false, timestamp_created: '2026-12-14T14:00:00Z', sequences: [{ steps: [{ type: 'email', variants: [{ subject: 'Test', body: 'Hi' }] }] }] }];
+    const r = await request(app).get(url('Alpha', '/campaigns')).set(as('Alpha'));
+    expect(r.status).toBe(200);
+    expect(r.body.campaigns[0]).toMatchObject({ id: 'c1', status: 'Active', from: ['gabriela@outreach.com'], subject: 'Test', steps: 1, leads: 1, sent: 1, replies: 0, opens: null });
+    const e = await request(app).get(url('Alpha', '/campaigns/c1/emails')).set(as('Alpha'));
+    expect(e.body.emails).toEqual([{ id: 'e1', from: 'gabriela@outreach.com', to: 'omar@example.com', subject: 'Test', sentAt: '2026-12-14T14:30:34.000Z', kind: 'sent' }]);
+    expect((await request(app).get(url('Alpha', '/campaigns/other/emails')).set(as('Alpha'))).status).toBe(404);
+    // read-only: nothing but GETs went to Instantly
+    expect(calls.every((c) => c.method === 'GET')).toBe(true);
+  });
+
+  it('shapes campaign status labels', () => {
+    expect(shapeCampaign({ id: 'x', status: 2 }).status).toBe('Paused');
+    expect(shapeCampaign({ id: 'x', status: -2 })).toMatchObject({ status: 'Bounce protection', statusTone: 'bad', sent: 0 });
+    expect(shapeSentEmail({ id: 'r', ue_type: 2, timestamp_created: 't' }).kind).toBe('reply received');
   });
 
   it('a wrong key gives a clear error', async () => {
