@@ -16,7 +16,7 @@ import { collectSocials } from './socials.js';
 import { loadSitemapPages } from './sitemap.js';
 import { searchDomainEmails } from './websearch.js';
 import { findBiggerPocketsProfile } from './biggerpockets.js';
-import { verifyCandidates, smtpVerify, port25Open } from './verify.js';
+import { verifyCandidates, smtpVerify, port25Open, millionVerify, knownCatchAll } from './verify.js';
 import { leadQualityFor } from '../../paid/gate.js';
 import { lenderCountry, isUsRecord, usOnlyReason } from '../schema.js';
 import { collectWhatsApp, normalizeWhatsApp, addWhatsApp } from './whatsapp.js';
@@ -360,12 +360,27 @@ export async function findContacts(lender, opts = {}) {
       biz.emails.push({ value: e.value, source: e.kind === 'nmls' ? 'nmls' : 'website', url: e.url, status: 'unknown', generic: isGenericEmail(e.value) });
     }
   }
-  // Business emails on the lender domain: one SMTP session (free) when port 25 works; MillionVerifier only on request.
+  // Business emails: with a MillionVerifier key every unchecked address (up to 5) is checked there, one by one
+  // (a catch-all answer marks the rest of that domain catch-all, no more credits). Without a key, addresses on the
+  // lender domain get one free SMTP session when port 25 works. opts.verifyBusiness=false turns MillionVerifier off.
+  const useMv = opts.verifyBusiness !== false && (Boolean(opts.mv) || Boolean(process.env.MILLIONVERIFIER_API_KEY));
+  const unchecked = biz.emails.filter((e) => e.status === 'unknown' || e.status === 'seen' || !e.status);
+  if (useMv && unchecked.length) {
+    const mv = opts.mv || millionVerify;
+    const catchAll = new Set();
+    for (const e of unchecked.slice(0, 5)) {
+      const d = String(e.value).split('@')[1] || '';
+      if (catchAll.has(d) || (!opts.mv && (await knownCatchAll(d)))) { e.status = 'catch_all'; continue; }
+      e.status = await mv(e.value);
+      if (e.status === 'catch_all') catchAll.add(d);
+    }
+    const by = (s) => unchecked.filter((e) => e.status === s).map((e) => e.value);
+    t('business_email', 'MillionVerifier mailbox check', TOOLS.millionverifier, by('verified').length ? 'confirmed' : by('invalid').length ? 'rejected' : 'none',
+      [by('verified').length && `mailbox exists: ${list(by('verified'))}`, by('catch_all').length && `catch-all domain: ${list(by('catch_all'))}`, by('invalid').length && `does not exist: ${list(by('invalid'))}`, by('unknown').length && `no clear answer: ${list(by('unknown'))}`].filter(Boolean).join('; ') || 'no clear answer');
+  } else {
   const onDomain = biz.emails.filter((e) => domain && e.value.endsWith('@' + domain) && e.status === 'unknown');
-  if (onDomain.length && (opts.verifyBusiness || (opts.smtp || (await canSmtp())))) {
-    const { statuses } = opts.verifyBusiness
-      ? await verifyCandidates(domain, onDomain.map((e) => e.value), { mv: opts.mv, smtp: opts.smtp, maxMv: 5 })
-      : { statuses: await (opts.smtp || smtpVerify)(domain, onDomain.map((e) => e.value)) };
+  if (onDomain.length && (opts.smtp || (await canSmtp()))) {
+    const statuses = await (opts.smtp || smtpVerify)(domain, onDomain.map((e) => e.value));
     // Every published address "invalid" = the server rejects everyone (or blocks us), not dead mailboxes.
     const allRejected = onDomain.every((e) => statuses[e.value] === 'invalid');
     if (allRejected || smtpUnreliable) {
@@ -376,6 +391,7 @@ export async function findContacts(lender, opts = {}) {
     t('business_email', 'SMTP mailbox check', TOOLS.smtp, by('verified').length ? 'confirmed' : 'none',
       [by('verified').length && `mailbox exists: ${list(by('verified'))}`, by('catch_all').length && `catch-all domain: ${list(by('catch_all'))}`, by('invalid').length && `rejected: ${list(by('invalid'))}`, allRejected && 'server rejects every address; answers ignored'].filter(Boolean).join('; ') || 'no clear answer');
   } else t('business_email', 'SMTP mailbox check', TOOLS.smtp, 'skipped', onDomain.length ? 'outbound port 25 closed on this host (or SMTP_VERIFY=false)' : 'no address on the lender domain to check');
+  }
   if (biz.emails.length) { const v = biz.emails.find((e) => e.status === 'verified'); t('business_email', 'Final answer', TOOLS.rules, v ? 'confirmed' : 'found', list(biz.emails.map((e) => e.value)), (v || biz.emails[0]).url); }
   else t('business_email', 'Final answer', TOOLS.rules, 'none', 'no published business address found');
 
