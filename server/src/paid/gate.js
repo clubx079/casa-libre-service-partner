@@ -15,18 +15,21 @@
 export const PEOPLE_CAPS = /no decision maker|no contact/i;
 const BAD_TYPES = new Set(['bank', 'credit_union', 'not_lender']);
 
+/** Research can't help (or would describe another company), also when the daily schedule researches every lead in full. */
+export const HOPELESS_CAPS = /namesake|does not load|parked|^type |^blocked/i;
+
 /** Permanent C reasons (caps that paid data can't change). */
 export function permanentCaps(lender) {
   return (lender?.score?.caps || []).filter((c) => !PEOPLE_CAPS.test(c));
 }
 
-/** Rules 1-3. Returns { good, reason }. */
-export function leadQuality(lender) {
+/** Rules 1-3. `all` = full research for every lead (daily schedule): only hopeless ones are left out. Returns { good, reason }. */
+export function leadQuality(lender, { all = false } = {}) {
   if (!lender) return { good: false, reason: 'no lead' };
   if (lender.blocked) return { good: false, reason: `blocked: ${lender.blocked}` };
   if (BAD_TYPES.has(lender.type)) return { good: false, reason: `type ${lender.type}` };
   if (lender.signals?.site?.reachable === false) return { good: false, reason: 'website does not load' };
-  const caps = permanentCaps(lender);
+  const caps = permanentCaps(lender).filter((c) => !all || HOPELESS_CAPS.test(c));
   if (caps.length) return { good: false, reason: `already C: ${caps.join('; ')}` };
   return { good: true, reason: null };
 }
@@ -45,16 +48,17 @@ export function businessLeadQuality(rec) {
 }
 
 /** The gate for this kind of record (business search lead or lender). */
-export const leadQualityFor = (rec) => (rec?.kind === 'business' ? businessLeadQuality(rec) : leadQuality(rec));
+export const leadQualityFor = (rec, opts) => (rec?.kind === 'business' ? businessLeadQuality(rec) : leadQuality(rec, opts));
 
 /**
  * Should this lead get DataForSEO? `score` = computeScore() result for the lead now ({ grade, points, caps }).
  * Returns { ok, reason }.
  */
-export function dataForSeoGate(lender, score, settings) {
-  const q = leadQuality({ ...lender, score: { ...(lender.score || {}), caps: score?.caps || lender.score?.caps || [] } });
+export function dataForSeoGate(lender, score, settings, { all = false } = {}) {
+  const q = leadQuality({ ...lender, score: { ...(lender.score || {}), caps: score?.caps || lender.score?.caps || [] } }, { all });
   if (!q.good) return { ok: false, reason: q.reason };
   if (!lender.domain) return { ok: false, reason: 'no website' };
+  if (all) return { ok: true, reason: null };
   const grades = settings?.grades || ['A', 'B'];
   if (!grades.includes(score?.grade)) return { ok: false, reason: `grade ${score?.grade || '?'} (DataForSEO only for grade ${grades.join(' and ')})` };
   const min = Number(settings?.minPoints) || 0;

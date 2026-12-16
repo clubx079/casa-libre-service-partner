@@ -11,7 +11,7 @@ import { audienceText, LAUNCH_BLOCKED, summarize } from './model.js'
 const STEPS = ['Audience', 'Emails', 'Schedule', 'Sending rules', 'Review']
 const DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']]
 const TIME_ZONES = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Asuncion', 'Europe/Berlin']
-const GRADES = [['A', 'Grade A', 'Best fit: owner found, active lending, direct contact'], ['B', 'Grade B', 'Good fit, some details missing'], ['C', 'Grade C', 'Weak fit; usually left out']]
+const GRADES = [['A', 'Grade A', 'Good leads: right fit, with every must-have detail'], ['B', 'Grade B', 'Every other lead']]
 
 const blankStep = (waitDays) => ({ id: newId('stp'), subject: '', body: '', waitDays })
 
@@ -125,7 +125,7 @@ function AudienceStep({ c, set, state }) {
 
         {a.source === 'lender_leads' ? (
           <div className="space-y-3">
-            <div className="grid gap-2 sm:grid-cols-3">
+            <div className="grid gap-2 sm:grid-cols-2">
               {GRADES.map(([g, label, hint]) => {
                 const on = a.grades.includes(g)
                 return (

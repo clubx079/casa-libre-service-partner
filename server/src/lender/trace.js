@@ -30,7 +30,7 @@ export const TRACE_FIELDS = {
   google_profile: 'Google profile (reviews)',
   traffic: 'Website traffic',
   marketing: 'Website / marketing quality',
-  grade: 'Grade and why they fit',
+  grade: 'Fit level and why they fit',
   blocked: 'Kept or blocked',
 };
 

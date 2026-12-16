@@ -5,7 +5,8 @@
 import fs from 'node:fs';
 import pLimit from 'p-limit';
 import { newLender, mergeLenders } from './schema.js';
-import { knownMatch } from './known.js';
+import { knownMatch, knownKeys } from './known.js';
+import { HOPELESS_CAPS } from '../paid/gate.js';
 import { runDirFor, loadState, saveState, writeOutputs } from './export.js';
 
 export const PIPELINE_STAGES = ['discover', 'qualify', 'signals', 'score', 'people', 'contacts', 'rescore', 'grok', 'rank'];
@@ -71,13 +72,15 @@ function newState({ name, runDir, opts }) {
  *  timeBudgetMs: stop starting new work after this; signal (AbortSignal) / isCancelled(): cancellation
  *  stageOpts: { discover: {...}, qualify: { llm:false }, ... } passed to the stage functions
  *  grok: { mode: 'auto'|'webhook'|'manual'|'off', batchSize }
+ *  spendCap: { usd, checks } this run may spend on paid APIs (daily schedule); on top of the Paid APIs page limits
+ *  enrichAll: every kept lead gets the full research (people, contacts, paid data), not only the well-fitting ones
  *  modules: stage function overrides (tests); log(msg); onLender(lender, stage); onStage(stage, stats, state)
  * Returns the final state.
  */
 export async function runLenderPipeline(opts = {}) {
   // Paid API spend of this run collects in state.spend (src/paid: limits, cache, usage).
   const { withRunSpend } = await import('../paid/index.js');
-  const holder = { target: null };
+  const holder = { target: null, cap: opts.spendCap || null, enrichAll: Boolean(opts.enrichAll) };
   return withRunSpend(holder, () => runPipeline(opts, holder));
 }
 
@@ -230,6 +233,21 @@ async function runPipeline(opts, spendHolder) {
           for (const [l, why] of dup) log(`${stage}: left out ${l.company || l.id}, ${why}`);
         }
       }
+      // The same lender twice inside this run (two websites, one company name or phone): the first one stays.
+      if (stage === 'signals' && !enrich && !seedLenders?.length) {
+        const seen = new Set(); const twice = new Map();
+        for (const l of state.lenders) {
+          if (l.blocked) continue;
+          const why = knownMatch(l, seen);
+          if (why) { twice.set(l, why); continue; }
+          for (const k of knownKeys([{ id: l.id, domain: l.domain, company: l.company, phone: l.phone }, ...(l.contacts?.business?.phones || []).map((p) => ({ phone: p.e164 || p.value }))])) seen.add(k);
+        }
+        if (twice.size) {
+          state.lenders = state.lenders.filter((l) => !twice.has(l));
+          state.knownDropped = [...(state.knownDropped || []), ...[...twice].map(([l, why]) => ({ id: l.id, company: l.company, domain: l.domain, why: `twice in this run: ${why}`, stage }))];
+          for (const [l, why] of twice) log(`${stage}: left out ${l.company || l.id}, twice in this run (${why})`);
+        }
+      }
       if (stage === 'discover') {
         // handled above
       } else if (stage === 'qualify' || stage === 'signals' || stage === 'score') {
@@ -241,7 +259,7 @@ async function runPipeline(opts, spendHolder) {
         const fn = fns[STAGE_FN[stage]];
         // Lenders already capped to C by permanent facts (heavy marketing, unreachable site, wrong type)
         // don't need the expensive people/contact search.
-        const capped = (l) => (l.score?.caps || []).some((c) => !/no decision maker|no contact/i.test(c));
+        const capped = (l) => (l.score?.caps || []).some((c) => (opts.enrichAll ? HOPELESS_CAPS.test(c) : !/no decision maker|no contact/i.test(c)));
         const filter = (l) => !(opts.skipCapped !== false && capped(l));
         if (!fn) { log(`${stage}: module not available, skipped`); result.stats.skippedStage = true; } else {
           result = await perLender(stage, fn, { filter });

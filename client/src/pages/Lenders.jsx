@@ -9,7 +9,7 @@ import { dateTime, duration, num } from '../format.js'
 // first), leads.json and report.md on the server under runs/<workspace>/<date>-<name>/, and when it ends its
 // lenders are saved to the Lead Finder DB (Lender leads page).
 
-export default function Lenders({ api, base }) {
+export default function Lenders({ api, canEdit = true }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const [open, setOpen] = useState(null)
@@ -26,9 +26,9 @@ export default function Lenders({ api, base }) {
 
   const jobs = data?.jobs
   return (
-    <Page title="Lender runs" subtitle="Small private, hard-money and DSCR lenders: owner, contacts, ads and reviews, graded A/B/C.">
+    <Page title="Lender runs" subtitle="Small private, hard-money and DSCR lenders: owner, contacts, ads and reviews, in two sections: grade A (good leads) and grade B (the others).">
       {error && <ErrorBanner>{error}</ErrorBanner>}
-      <DailySchedule base={base} />
+      <DailySchedule api={api} canEdit={canEdit} onChanged={load} />
       <div className="overflow-hidden rounded-[14px] border border-line bg-card">
         {jobs == null ? (
           <p className="px-5 py-4 text-[12px] text-muted">Loading…</p>
@@ -42,7 +42,7 @@ export default function Lenders({ api, base }) {
                   <th className="px-4 py-2.5">Run</th>
                   <th className="px-4 py-2.5">Status</th>
                   <th className="px-4 py-2.5 text-right">Kept</th>
-                  <th className="px-4 py-2.5 text-right">A / B / C</th>
+                  <th className="px-4 py-2.5 text-right" title="Fit level: strong / medium / weak">Fit: S / M / W</th>
                   <th className="px-4 py-2.5 text-right">With owner</th>
                   <th className="px-4 py-2.5 text-right">Paid APIs</th>
                   <th className="px-4 py-2.5">Started</th>

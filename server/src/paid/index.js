@@ -17,9 +17,11 @@ export const PROVIDERS = {
 export const GRADE_CHOICES = [['A'], ['A', 'B']];
 
 export const DEFAULT_SETTINGS = {
-  claude: { enabled: true, dailyLimit: 2, monthlyLimit: 20, whyFitGrades: ['A', 'B'] },
-  dataforseo: { enabled: true, dailyLimit: 5, monthlyLimit: 40, grades: ['A', 'B'], minPoints: 0 },
-  millionverifier: { enabled: true, dailyLimit: 500, monthlyLimit: 5000, maxPerLead: 3 },
+  // Sized for the daily lead schedule: about 300 lenders researched a day for 100 good ones (measured 2026-12-14:
+  // US$0.025 DataForSEO per good lead, US$0.0003 Claude and 1.7 email checks per lender).
+  claude: { enabled: true, dailyLimit: 1, monthlyLimit: 15, whyFitGrades: ['A', 'B'] },
+  dataforseo: { enabled: true, dailyLimit: 4, monthlyLimit: 60, grades: ['A', 'B'], minPoints: 0 },
+  millionverifier: { enabled: true, dailyLimit: 600, monthlyLimit: 10000, maxPerLead: 3 },
 };
 
 // Estimated cost of one call, checked against the limits before calling (the real cost is recorded after).
@@ -165,11 +167,23 @@ export async function allowSpend(provider, estimate = ESTIMATE[provider]) {
   const s = (await getPaidSettings())[provider];
   if (!s) return { ok: true };
   if (!s.enabled) return refuse(provider, `${PROVIDERS[provider].label} is turned off on the Paid APIs page`);
+  const over = overRunCap(provider, estimate);
+  if (over) return refuse(provider, over);
   const u = (await loadUsage()).rows[provider];
   const fmt = (n) => (PROVIDERS[provider].unit === 'checks' ? `${n} checks` : `US$${Number(n).toFixed(2)}`);
   if (s.dailyLimit != null && amount(provider, u.day) + estimate > s.dailyLimit) return refuse(provider, `${PROVIDERS[provider].label} daily limit reached (${fmt(s.dailyLimit)})`);
   if (s.monthlyLimit != null && amount(provider, u.month) + estimate > s.monthlyLimit) return refuse(provider, `${PROVIDERS[provider].label} monthly limit reached (${fmt(s.monthlyLimit)})`);
   return { ok: true };
+}
+/** The daily schedule's own limit for this run (holder.cap = { usd, checks }), on top of the limits above. */
+function overRunCap(provider, estimate) {
+  const run = runScope.getStore();
+  const cap = run?.cap;
+  if (!cap) return null;
+  const spent = run.target || {};
+  if (PROVIDERS[provider].unit === 'checks') return cap.checks != null && (spent[provider]?.calls || 0) + estimate > cap.checks ? 'the daily schedule\'s limit of email checks was reached' : null;
+  const usd = Object.entries(spent).filter(([p]) => PROVIDERS[p]?.unit === 'usd').reduce((t, [, v]) => t + (v.costUsd || 0), 0);
+  return cap.usd != null && usd + estimate > cap.usd ? 'the daily schedule\'s paid API limit was reached' : null;
 }
 function refuse(provider, reason) {
   recordUse(provider, { calls: 0, costUsd: 0, skipped: 1 });
@@ -259,6 +273,8 @@ function remember(k, value, savedAt) {
 const runScope = new AsyncLocalStorage();
 /** Run `fn` with a holder whose `.target` (set by the caller, e.g. state.spend) collects this run's spend. */
 export function withRunSpend(holder, fn) { return runScope.run(holder, fn); }
+/** True inside a run that researches every lead in full (daily schedule, "research the other leads fully"). */
+export const runEnrichesAll = () => Boolean(runScope.getStore()?.enrichAll);
 
 // ---------- tests ----------
 

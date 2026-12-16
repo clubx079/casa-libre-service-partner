@@ -196,7 +196,7 @@ function finalValue(l, field) {
     case 'google_profile': { const g = l.signals?.gbp; return g ? `${g.rating ?? '-'} stars, ${g.reviews ?? 0} reviews` : null; }
     case 'traffic': { const t = l.signals?.traffic; return t?.tier ? `${t.tier}${t.visitBand ? ` (est. ${t.visitBand} visits/month)` : ''}` : null; }
     case 'marketing': { const s = l.signals?.site; const v = l.signals?.marketing?.verdict; return s ? `${s.reachable ? 'site read' : 'site not reachable'}${v ? `, ${v}` : ''}` : null; }
-    case 'grade': return l.score?.grade ? `${l.score.grade} (${l.score.points} points)` : null;
+    case 'grade': return l.score?.grade ? `${{ A: 'Strong fit', B: 'Medium fit', C: 'Weak fit' }[l.score.grade] || l.score.grade} (${l.score.points} points)` : null;
     case 'blocked': return l.blocked ? `blocked: ${label(typeof l.blocked === 'object' ? l.blocked.reason || '' : l.blocked)}` : 'kept';
     default: return null;
   }

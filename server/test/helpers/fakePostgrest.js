@@ -3,6 +3,7 @@ const UNIQUE = {
   app_admins: [['email']], workspaces: [['uuid']], app_users: [['id'], ['email']], app_jobs: [['id']],
   app_search_leads: [['seq']], app_usage: [['workspace_uuid', 'day']],
   lender_leads: [['workspace_uuid', 'id']], lender_lead_runs: [['workspace_uuid', 'name']], lender_rep_batches: [['workspace_uuid', 'id']],
+  paid_api_settings: [['provider']], paid_api_usage: [['provider', 'day']], paid_api_cache: [['provider', 'key']],
 };
 
 // Columns of each table (sql/001-004): writes with any other column fail like PostgREST does (PGRST204).
@@ -36,10 +37,10 @@ function match(row, col, expr) {
     case 'neq': return str(v) !== unq(val);
     case 'is': return val === 'null' ? v == null : String(v) === val;
     case 'in': return parseList(val.slice(1, -1)).includes(str(v));
-    case 'lt': return Number(v) < Number(val);
-    case 'lte': return Number(v) <= Number(val);
-    case 'gt': return Number(v) > Number(val);
-    case 'gte': return Number(v) >= Number(val);
+    case 'lt': return Number.isNaN(Number(val)) ? String(v) < val : Number(v) < Number(val);
+    case 'lte': return Number.isNaN(Number(val)) ? String(v) <= val : Number(v) <= Number(val);
+    case 'gt': return Number.isNaN(Number(val)) ? String(v) > val : Number(v) > Number(val);
+    case 'gte': return Number.isNaN(Number(val)) ? String(v) >= val : Number(v) >= Number(val);
     default: throw new Error(`fake postgrest: op ${op}`);
   }
 }
@@ -82,6 +83,13 @@ export function createFakePostgrest(host = 'db.example.test') {
       return reply(200, true);
     }
 
+    if (path === 'rpc/lg_paid_usage_add') {
+      const { p_provider, p_day, p_calls, p_cost, p_skipped } = body;
+      let r = t('paid_api_usage').find((x) => x.provider === p_provider && x.day === p_day);
+      if (!r) { r = { provider: p_provider, day: p_day, calls: 0, cost_usd: 0, skipped: 0 }; t('paid_api_usage').push(r); }
+      r.calls += p_calls; r.cost_usd += p_cost; r.skipped += p_skipped;
+      return reply(204, undefined);
+    }
     const name = path;
     if (!(name in UNIQUE)) return reply(404, { code: 'PGRST205', message: `relation "${name}" does not exist` });
     const cols = COLUMNS[name]?.split(' ');

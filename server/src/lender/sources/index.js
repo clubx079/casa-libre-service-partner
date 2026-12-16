@@ -327,6 +327,7 @@ async function collect(gen, out, log, name) {
  *  resolveConcurrency (default 4): parallel website lookups
  *  hmhMaxProfiles (default 1500), dealMonths (funded-deal look-back, default 24), dealMatch (default true),
  *  reiClubs (club list override), directoryLookup (default true; false = no HardMoneyHome/Lenderly website lookup)
+ *  fillNoWebsite (default true): false = never return lenders without a website, even when the limit is not reached
  *  now          Date for the deal look-back (tests)
  *  fetcher, search: injectable for tests
  *  stats        object filled with counters
@@ -521,7 +522,7 @@ export async function discoverLenders(opts = {}) {
     if (onLender) await onLender(l);
   }
   const free = limit - out.filter((x) => !x.blocked).length;
-  const fill = free > 0 && !shouldStop() ? noSite.slice(0, free) : [];
+  const fill = free > 0 && opts.fillNoWebsite !== false && !shouldStop() ? noSite.slice(0, free) : [];
   for (const l of fill) {
     trace(l, { stage: 'discover', field: 'website', layer: 'Run size (limit)', tool: TOOLS.rules, result: 'none', detail: `kept without a website: only ${limit - free} lenders with a website were found for a limit of ${limit}` });
     out.push(l);

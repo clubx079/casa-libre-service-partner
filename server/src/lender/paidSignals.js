@@ -7,7 +7,7 @@ import { computeScore } from './score.js';
 import { lookupDataForSeo, dataForSeoConfigured, dataForSeoEvidence } from './signals/dataforseo.js';
 import { marketingSummary } from './signals/marketing.js';
 import { trace, clearTrace, TOOLS } from './trace.js';
-import { getPaidSettings } from '../paid/index.js';
+import { getPaidSettings, runEnrichesAll } from '../paid/index.js';
 import { dataForSeoGate } from '../paid/gate.js';
 
 const DAY = 86400000;
@@ -46,7 +46,7 @@ export async function addPaidSignals(lender, opts = {}) {
   if (!opts.lookup && !dataForSeoConfigured()) { T('skipped', 'DataForSEO not configured'); return lender; }
   const settings = opts.settings || (await getPaidSettings()).dataforseo;
   const score = computeScore(lender);
-  const gate = dataForSeoGate(lender, score, settings);
+  const gate = dataForSeoGate(lender, score, settings, { all: runEnrichesAll() });
   if (!gate.ok) { T('skipped', `not bought: ${gate.reason}`); return lender; }
   const d = await (opts.lookup || lookupDataForSeo)(lender.domain);
   if (d?.ok) {

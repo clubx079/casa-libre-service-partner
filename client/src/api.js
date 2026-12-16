@@ -90,6 +90,11 @@ export function workspaceApi(uuid, token) {
     lenderGrokImport: (id, answer) => r(`/lender/jobs/${id}/grok-import`, { method: 'POST', body: { answer } }),
     lenderFileUrl: (id, file) => `/api${base}/lender/jobs/${id}/${file}?token=${encodeURIComponent(token)}`,
     lenderSync: (id) => r(`/lender/jobs/${id}/sync`, { method: 'POST' }),
+    // Daily lead schedule (server/src/lender/schedule)
+    lenderSchedule: () => r('/lender/schedule'),
+    saveLenderSchedule: (body) => r('/lender/schedule', { method: 'PUT', body }),
+    runLenderSchedule: () => r('/lender/schedule/run', { method: 'POST' }),
+    stopLenderSchedule: () => r('/lender/schedule/stop', { method: 'POST' }),
     enrichCoverage: () => r('/lender/enrich/coverage'),
     // Grok discovery ("find new lenders" jobs for the Grok bot)
     grokDiscovery: () => r('/lender/grok-discovery'),

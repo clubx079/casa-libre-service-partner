@@ -13,6 +13,7 @@ import { mergeMissing } from './importCsv.js';
 import { pickBatch, nextBatchId, availableByTimezone, BATCH_GRADES, BATCH_SIZE } from './reps.js';
 import { carryGrokActivity, mergeGrokActivity } from './grokActivity.js';
 import { mergeEnriched, recordEnrichment, enrichCoverage } from './enrich.js';
+import { isGoodLead, NOT_GOOD, withLeadGrade } from './schedule/rules.js';
 
 // Columns a re-enrich reads (summary columns as a fallback + the whole record: the gateway can't select inside jsonb).
 const ENRICH_COLUMNS = 'id,run_name,job_id,rank,company,domain,website,grade,points,type,blocked,owner_name,owner_title,owner_confirmed,owner_email,owner_email_status,owner_phone,owner_linkedin,phone,email,city,state,lends_in,why_fit,data';
@@ -223,7 +224,7 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
     },
 
     /** Copy a run directory into the DB for one workspace (imported hand research on those leads is kept). */
-    async syncRun({ runDir, workspaceUuid, jobId = null }) {
+    async syncRun({ runDir, workspaceUuid, jobId = null, goodOnly = null }) {
       let state = loadState(runDir);
       if (!state) throw new LeadDbError(`no state.json in ${runDir}`, 404);
       await this.keepImports(workspaceUuid, state.lenders || []);
@@ -237,6 +238,8 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
       }
       const out = runToRows(state, { workspaceUuid, jobId, runName });
       if (meta) for (const r of out.rows) { const m = meta.get(r.id); if (m) Object.assign(r, { run_name: m.run_name || r.run_name, job_id: m.job_id ?? r.job_id, rank: m.rank ?? r.rank }); }
+      // Daily schedule on "good leads only": the others stay out of the list, kept only so they are never researched again.
+      if (goodOnly) for (const r of out.rows) if (!r.blocked && !isGoodLead(r, goodOnly)) r.blocked = NOT_GOOD;
       // Grok discovery activity is written to the DB rows only: keep it when the run is synced again.
       try { await this.keepGrokActivity(workspaceUuid, out.rows); } catch { /* best effort; the sync itself matters more */ }
       return this.upsert(out);
@@ -283,6 +286,17 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
       return applyImports(lenders, byId);
     },
 
+    /** The leads one job saved, with their whole record (daily schedule: counting good leads). */
+    async jobRows(workspaceUuid, jobId) {
+      const out = [];
+      for (let off = 0; ; off += 100) {
+        const rows = (await call(`lender_leads?select=*&${ws(workspaceUuid)}&job_id=eq.${q(jobId)}&order=id.asc&limit=100&offset=${off}`)) || [];
+        out.push(...rows);
+        if (rows.length < 100) break;
+      }
+      return out;
+    },
+
     /** Light rows for de-duplication: ids, domains, phones (summary columns + the csv row's phone lists), grade, blocked. */
     async matchRows(workspaceUuid) {
       const out = [];
@@ -325,17 +339,25 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
       });
     },
 
-    async batchCandidates(workspaceUuid) {
-      return (await call(`lender_leads?select=id,company,grade,points,city,state,phone,owner_phone,owner_name,blocked,sales_status,rep_batch&${ws(workspaceUuid)}&rep_batch=is.null&limit=20000`)) || [];
+    async batchCandidates(workspaceUuid, schedule = null) {
+      const cols = 'id,company,grade,points,city,state,phone,owner_phone,owner_name,blocked,sales_status,rep_batch';
+      if (schedule) {
+        // Good leads (section A) go into batches first; `grade` stays the fit level here.
+        const all = (extra) => call(`lender_leads?select=${[...new Set([...cols.split(','), ...LIST_COLUMNS, ...extra, 'csv'])].join(',')}&${ws(workspaceUuid)}&rep_batch=is.null&limit=20000`);
+        const rows = (await withExtras(() => all(extraCols()))) || [];
+        const sections = withLeadGrade(rows, schedule);
+        return rows.map(({ csv: _c, ...r }, i) => ({ ...r, section: sections[i].grade }));
+      }
+      return (await call(`lender_leads?select=${cols}&${ws(workspaceUuid)}&rep_batch=is.null&limit=20000`)) || [];
     },
 
     /**
      * Make the next batch: best unbatched leads of one time zone. Each lead is claimed with a conditional update
      * (rep_batch is null), so a lead never lands in two batches even when two people click at once.
      */
-    async createBatch(workspaceUuid, { timezone = null, size = BATCH_SIZE, grades = BATCH_GRADES.AB, by = null, now = new Date() } = {}) {
+    async createBatch(workspaceUuid, { timezone = null, size = BATCH_SIZE, grades = BATCH_GRADES.AB, by = null, schedule = null, now = new Date() } = {}) {
       return this.batchTable(async () => {
-        const pick = pickBatch(await this.batchCandidates(workspaceUuid), { timezone, size, grades });
+        const pick = pickBatch(await this.batchCandidates(workspaceUuid, schedule), { timezone, size, grades });
         if (!pick) throw new LeadDbError(timezone ? `No unbatched leads with a phone left in ${timezone} time.` : 'No unbatched leads with a phone left.', 400);
         const existing = (await call(`lender_rep_batches?select=id&${ws(workspaceUuid)}`)) || [];
         const id = nextBatchId(existing, now);
@@ -358,15 +380,16 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
       return this.batchTable(async () => (await call(`lender_rep_batches?select=*&${ws(workspaceUuid)}&id=eq.${q(id)}&limit=1`))?.[0] || null);
     },
 
-    async list(workspaceUuid) {
+    /** Every lead (list columns) + the runs. With the workspace's schedule, `grade` is the section: A good / B other. */
+    async list(workspaceUuid, { schedule = null } = {}) {
       const [leads, runs] = await Promise.all([
         (async () => {
           const q2 = (cols) => call(`lender_leads?select=${cols.join(',')}&${ws(workspaceUuid)}&order=grade.asc.nullslast,points.desc.nullslast&limit=10000`);
-          return withExtras(() => q2([...LIST_COLUMNS, ...extraCols()]));
+          return withExtras(() => q2([...LIST_COLUMNS, ...extraCols(), ...(schedule?.required?.includes('loan_types') ? ['csv'] : [])]));
         })(),
         call(`lender_lead_runs?select=name,job_id,run_at,states,lenders,grade_a,grade_b,grade_c,blocked,synced_at&${ws(workspaceUuid)}&order=synced_at.desc`),
       ]);
-      return { leads: leads || [], runs: runs || [] };
+      return { leads: schedule ? withLeadGrade(leads, schedule).map(({ csv: _c, ...l }) => l) : leads || [], runs: runs || [] };
     },
 
     async get(workspaceUuid, id) {
@@ -387,8 +410,9 @@ export function leadDb({ env = process.env, fetchImpl = fetch } = {}) {
     },
 
     /** Rows for the CSV export (csv + sales columns). ids = null → every lead of the workspace. */
-    async exportRows(workspaceUuid, ids = null) {
-      const cols = 'id,company,domain,website,grade,points,owner_name,owner_title,phone,email,state,csv,sales_status,sales_note,sales_updated_at';
+    async exportRows(workspaceUuid, ids = null) { return withExtras(() => this.exportRowsNow(workspaceUuid, ids)); },
+    async exportRowsNow(workspaceUuid, ids) {
+      const cols = 'id,company,domain,website,grade,points,blocked,owner_name,owner_title,owner_email,owner_phone,owner_linkedin,phone,email,state,csv,google_ads,reviews,traffic_tier,sales_status,sales_note,sales_updated_at' + extraCols().map((c) => `,${c}`).join('');
       if (!ids) return (await call(`lender_leads?select=${cols}&${ws(workspaceUuid)}&order=grade.asc.nullslast,points.desc.nullslast&limit=10000`)) || [];
       const out = [];
       for (let i = 0; i < ids.length; i += 150) {

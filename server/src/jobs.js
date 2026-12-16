@@ -353,14 +353,29 @@ export function enrichJobInput(body = {}) {
   return { value: { name, states: [], counties: [], limit: e.value.limit, from: null, onlyGold: false, timeBudgetMin, grokMode, skipKnown: false, grokDiscover: false, grokDiscoverDays: LENDER_DEFAULTS.grokDiscoverDays, useGrokCandidates: false, enrich: e.value } };
 }
 
-export async function createLenderJob({ workspaceUuid, createdBy, input }) {
+/** Pipeline options for a round of the daily schedule (input.scheduled, set by src/lender/schedule only). */
+export function scheduledEngine(sc) {
+  if (!sc) return {};
+  const e = sc.engine || {};
+  const discover = { fillNoWebsite: false, ...(sc.source === 'maps' ? { sources: ['maps'], mapsCities: sc.cities || [] } : {}) };
+  const noMv = e.emailChecks === false ? { mv: async () => 'unknown', verifyBusiness: false } : {};
+  return {
+    stageOpts: { discover, signals: { skip: e.skipSignals || [] }, contacts: noMv },
+    ...(e.people === false ? { stages: LENDER_STAGES.filter((x) => x !== 'people') } : {}),
+    ...(e.dataForSeo === false ? { paidSignals: async (l) => l } : {}),
+    spendCap: sc.cap || null,
+    enrichAll: Boolean(e.enrichAll),
+  };
+}
+
+export async function createLenderJob({ workspaceUuid, createdBy, input, id = null, folder: fixedFolder = null }) {
   const { runDirFor, runsDir } = await import('./lender/export.js');
   // One folder per workspace, so two workspaces can use the same run name on the same day.
   // Re-enrich runs get a time suffix: each one starts from the DB's current records (never resumes an old folder).
-  const folder = input.enrich ? `${input.name}-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}` : input.name;
+  const folder = fixedFolder || (input.enrich ? `${input.name}-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}` : input.name);
   const runDir = path.join(runsDir(), workspaceUuid, path.basename(runDirFor(folder)));
   const job = {
-    id: crypto.randomUUID(),
+    id: id || crypto.randomUUID(),
     type: 'lender',
     workspaceUuid,
     createdBy: createdBy || null,
@@ -391,6 +406,11 @@ function lenderStats(state, stage, t0) {
     withDecisionMaker: kept.filter((l) => l.decisionMaker).length,
     spend: state?.spend || null, // paid API use of this run (src/paid)
     rssMb: rssMb(),
+    // Daily schedule: how many lenders discovery found, whether it finished, and whether an earlier try was resumed.
+    found: state?.stageStats?.discover ? (state.stageStats.discover.ran || 0) - (state.stageStats.discover.blocked || 0) : null,
+    discoverDone: Boolean(state?.done?.discover),
+    resumed: Boolean(state?.createdAt && Date.parse(state.createdAt) < t0 - 2000),
+    missing: state?.missing?.length ? state.missing : null,
     stage, startedAt: new Date(t0).toISOString(), elapsedMs: Date.now() - t0,
   };
 }
@@ -474,6 +494,7 @@ async function runLenderJob(job) {
       enrich: Boolean(o.enrich), baseline,
       timeBudgetMs: (o.timeBudgetMin || LENDER_DEFAULTS.timeBudgetMin) * 60000,
       grok: { mode: o.grokMode || 'auto' },
+      ...scheduledEngine(o.scheduled),
       isCancelled: () => l.cancelled, log,
       onStage: (stage, _s, st) => {
         if (stage === 'discover' && picked.length && st?.done?.discover) {
@@ -489,7 +510,15 @@ async function runLenderJob(job) {
       onLender: () => {},
     });
     if (db.configured) {
-      try { const r = await db.syncRun({ runDir: job.runDir, workspaceUuid: job.workspaceUuid, jobId: job.id }); log(`saved ${r.lenders} lenders to the Lead Finder DB`); } catch (e) { log(`Lead Finder DB sync failed: ${e.message}`); }
+      // Three tries: a short database hiccup must not lose a finished run. A scheduled round that can't save fails,
+      // so the schedule stops instead of researching leads nobody will see.
+      for (let n = 1; ; n++) {
+        try { const r = await db.syncRun({ runDir: job.runDir, workspaceUuid: job.workspaceUuid, jobId: job.id, goodOnly: o.scheduled?.goodOnly || null }); log(`saved ${r.lenders} lenders to the Lead Finder DB`); break; } catch (e) {
+          log(`Lead Finder DB sync failed (try ${n}): ${e.message}`);
+          if (n >= 3) { if (o.scheduled) throw new Error(`leads could not be saved: ${e.message}`); break; }
+          await new Promise((res) => setTimeout(res, n * 5000));
+        }
+      }
     } else log('Lead Finder DB not configured: results are only in the run files');
     const stats = lenderStats(state, current, t0);
     const status = state.status === 'cancelled' ? 'cancelled' : 'completed';

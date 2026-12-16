@@ -42,7 +42,7 @@ function Days({ days, unit }) {
 }
 
 const GRADE_OPTIONS = [['A'], ['A', 'B']]
-const gradeLabel = (g) => (g.length === 1 ? 'Grade A only' : 'Grades A and B')
+const gradeLabel = (g) => (g.length === 1 ? 'Strong fit only' : 'Strong and medium fit')
 
 function ProviderCard({ id, meta, settings, usage, hasKey, onSave, canEdit = true }) {
   const [f, setF] = useState(() => ({ ...settings }))
@@ -95,18 +95,18 @@ function ProviderCard({ id, meta, settings, usage, hasKey, onSave, canEdit = tru
           </div>
           {id === 'dataforseo' && (
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Buy for" hint="Grade after people and contacts are found.">
+              <Field label="Buy for" hint="Fit level after people and contacts are found. The daily schedule buys it for every lead when it researches the others fully.">
                 <select className={inputClass} value={(f.grades || []).join(',')} onChange={(e) => set({ grades: e.target.value.split(',') })}>
                   {GRADE_OPTIONS.map((g) => <option key={g.join(',')} value={g.join(',')}>{gradeLabel(g)}</option>)}
                 </select>
               </Field>
-              <Field label="Minimum points" hint="0 = any points in those grades.">
+              <Field label="Minimum points" hint="0 = any points in those fit levels.">
                 <input type="number" min="0" max="100" className={`${inputClass} font-mono`} value={f.minPoints ?? 0} onChange={(e) => set({ minPoints: e.target.value })} />
               </Field>
             </div>
           )}
           {id === 'claude' && (
-            <Field label='"Why they fit" sentence by Claude for' hint="Other grades get the free template sentence.">
+            <Field label='"Why they fit" sentence by Claude for' hint="Other fit levels get the free template sentence.">
               <select className={inputClass} value={(f.whyFitGrades || []).join(',')} onChange={(e) => set({ whyFitGrades: e.target.value.split(',') })}>
                 {GRADE_OPTIONS.map((g) => <option key={g.join(',')} value={g.join(',')}>{gradeLabel(g)}</option>)}
               </select>
@@ -153,11 +153,11 @@ export default function PaidApis({ api, onAuthError, initial = null, title = 'Pa
       <Card title="When we pay" note="The good-lead rule, checked before every paid call">
         <ul className="list-disc space-y-1.5 pl-5 text-[12.5px] text-body">
           <li><b>Every paid call</b> needs a lead that is not blocked (bank, credit union, not a lender, broker), whose website loads, and that is not already graded C for a reason paid data can't change (big lender, already markets heavily, high-traffic site, website of a namesake).</li>
-          <li><b>DataForSEO</b> is bought last, after people and contacts are found, and only for the grades set below. It never changes the grade; it feeds the pitch.</li>
-          <li><b>Claude</b> writes the "why they fit" sentence once, at the final grade, for the grades set below. It reads a site or team page only when the free rules can't decide.</li>
-          <li><b>MillionVerifier</b> checks only the owner's address, at most the number set below per lead, and never again on a domain it already showed is catch-all.</li>
+          <li><b>DataForSEO</b> is bought last, after people and contacts are found, and only for the fit levels set below (the daily schedule can buy it for every lead). It never changes the fit level; it feeds the pitch.</li>
+          <li><b>Claude</b> writes the "why they fit" sentence once, at the final fit level, for the fit levels set below. It reads a site or team page only when the free rules can't decide.</li>
+          <li><b>MillionVerifier</b> checks the owner's address (at most the number set below per lead) and the business addresses, and never again on a domain it already showed is catch-all.</li>
           <li><b>Nothing is bought twice:</b> answers are kept in the database (30 days for DataForSEO and email checks, 90 days for Claude), also across deploys and re-enrich runs.</li>
-          <li>When a limit is reached, runs keep going with the free sources. Each run shows what it spent on the Lender runs page.</li>
+          <li>When a limit is reached, a run that is going finishes with the free sources, and the daily lead schedule stops for the day. Each run shows what it spent on the Lender runs page.</li>
         </ul>
         {data && <p className="mt-3 text-[11px] text-muted">Spent this month (Claude + DataForSEO): {usd(monthTotal)} · days end at midnight, {data.timeZone}</p>}
       </Card>

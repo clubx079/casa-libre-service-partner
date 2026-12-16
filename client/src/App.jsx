@@ -234,7 +234,7 @@ function WorkspaceArea({ uuid, path }) {
         : job ? <JobDetail key={job.id} id={job.id} {...props} />
           : page === 'searches' ? <Searches {...props} />
             : page === 'users' ? <Users {...props} />
-              : page === 'lenders' ? <Lenders {...props} />
+              : page === 'lenders' ? <Lenders {...props} canEdit={auth.kind === 'admin' || auth.role === 'owner' || info?.me?.role === 'owner'} />
               : page === 'lender-leads' ? <LenderLeads {...props} />
               : page === 'settings' ? <PaidApis api={api} title="Settings" canEdit={auth.kind === 'admin' || auth.role === 'owner' || info?.me?.role === 'owner'} />
               : <NewSearch {...props} />}

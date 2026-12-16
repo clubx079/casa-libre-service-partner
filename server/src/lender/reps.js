@@ -53,8 +53,9 @@ export function batchable(row, grades = BATCH_GRADES.AB) {
     && (row.phone || row.owner_phone) && grades.includes(row.grade));
 }
 
-// Best first: grade, then a named contact, then points, then company.
-const byBest = (a, b) => ((GRADE_ORDER[a.grade] ?? 3) - (GRADE_ORDER[b.grade] ?? 3))
+// Best first: section (A good leads, then B; when known), fit grade, then a named contact, then points, then company.
+const byBest = (a, b) => String(a.section || '').localeCompare(String(b.section || ''))
+  || ((GRADE_ORDER[a.grade] ?? 3) - (GRADE_ORDER[b.grade] ?? 3))
   || (Number(Boolean(b.owner_name)) - Number(Boolean(a.owner_name)))
   || ((b.points ?? -1e9) - (a.points ?? -1e9))
   || String(a.company || a.id).localeCompare(String(b.company || b.id));

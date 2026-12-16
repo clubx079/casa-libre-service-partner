@@ -48,8 +48,11 @@ const STATUS_VALUES = new Set(SALES_STATUSES.map((s) => s.value));
 export const statusInfo = (v) => SALES_STATUSES.find((s) => s.value === v) || SALES_STATUSES[0];
 export const validStatus = (v) => STATUS_VALUES.has(v);
 
-/** List tabs shown in the UI (grades are internal only). */
-export const LIST_FILTERS = [{ value: 'LIVE', label: 'All leads' }, { value: 'blocked', label: 'Blocked' }];
+/**
+ * List tabs. In the list `grade` is the section the server worked out (schedule/rules.js leadGrade): A = good lead,
+ * B = every other lead. The engine's own A/B/C fit level comes as `fit`.
+ */
+export const LIST_FILTERS = [{ value: 'LIVE', label: 'All leads' }, { value: 'A', label: 'Grade A: good leads' }, { value: 'B', label: 'Grade B: other leads' }, { value: 'blocked', label: 'Blocked' }];
 
 export const GRADE_FILTERS = [
   { value: 'AB', label: 'A + B' }, { value: 'A', label: 'A' }, { value: 'B', label: 'B' }, { value: 'C', label: 'C' },

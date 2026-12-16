@@ -18,6 +18,7 @@ import { searchDomainEmails } from './websearch.js';
 import { findBiggerPocketsProfile } from './biggerpockets.js';
 import { verifyCandidates, smtpVerify, port25Open, millionVerify, knownCatchAll } from './verify.js';
 import { leadQualityFor } from '../../paid/gate.js';
+import { runEnrichesAll } from '../../paid/index.js';
 import { lenderCountry, isUsRecord, usOnlyReason } from '../schema.js';
 import { collectWhatsApp, normalizeWhatsApp, addWhatsApp } from './whatsapp.js';
 
@@ -305,7 +306,7 @@ export async function findContacts(lender, opts = {}) {
       if (!cand.published && isFreemail(cand.candidates[0])) cand.candidates = [];
       else {
         // MillionVerifier credits only for good leads (src/paid/gate.js); others use the free SMTP probe when it works.
-        const q = leadQualityFor(lender);
+        const q = leadQualityFor(lender, { all: runEnrichesAll() });
         if (!q.good && !opts.mv) note(`MillionVerifier not used: ${q.reason}`);
         const v = await verifyCandidates(checkDomain, cand.published ? cand.candidates : cand.candidates.slice(0, 6), { mv: opts.mv, noMv: !q.good && !opts.mv, smtp: opts.smtp, controls: checkDomain === domain ? controls : [] });
         ({ statuses, method } = v);

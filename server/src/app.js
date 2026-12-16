@@ -96,7 +96,7 @@ async function syncLenderRun(job, { throwOnError = false } = {}) {
   const { leadDb } = await import('./lender/leadDb.js');
   const db = leadDb();
   if (!db.configured) { if (throwOnError) throw Object.assign(new Error('Lead Finder DB is not configured'), { status: 503 }); return { lenders: 0, skipped: true }; }
-  try { return await db.syncRun({ runDir: job.runDir, workspaceUuid: job.workspaceUuid, jobId: job.id }); } catch (e) {
+  try { return await db.syncRun({ runDir: job.runDir, workspaceUuid: job.workspaceUuid, jobId: job.id, goodOnly: job.options?.scheduled?.goodOnly || null }); } catch (e) {
     if (throwOnError) throw e;
     console.warn(`[leadDb] sync ${job.id}: ${e.message}`);
     return { lenders: 0, error: e.message };
@@ -384,6 +384,24 @@ export function createApp() {
     res.status(201).json(lenderOut(job));
   }));
 
+  // ---------- daily lead schedule (src/lender/schedule) ----------
+
+  const sched = () => import('./lender/schedule/index.js');
+  const schedError = (res, e) => res.status(e?.status || 500).json({ error: String(e?.message || e).slice(0, 300) });
+  ws.get('/lender/schedule', wrap(async (req, res) => {
+    try { res.json(await (await sched()).scheduleView(req.workspace.uuid)); } catch (e) { schedError(res, e); }
+  }));
+  ws.put('/lender/schedule', requireOwner, wrap(async (req, res) => {
+    const m = await sched();
+    try { await m.saveSchedule(req.workspace.uuid, req.body || {}, req.who.email || null); res.json(await m.scheduleView(req.workspace.uuid)); } catch (e) { schedError(res, e); }
+  }));
+  for (const [path_, fn] of [['run', 'runNow'], ['stop', 'stopNow']]) {
+    ws.post(`/lender/schedule/${path_}`, requireOwner, wrap(async (req, res) => {
+      const m = await sched();
+      try { await m[fn](req.workspace.uuid, req.who.email || null); res.json(await m.scheduleView(req.workspace.uuid)); } catch (e) { schedError(res, e); }
+    }));
+  }
+
   const loadLenderJob = wrap(async (req, res, next) => {
     const job = await jobsRepo.get(req.workspace.uuid, req.params.id);
     if (!job || job.type !== 'lender') return res.status(404).json({ error: 'Lender run not found' });
@@ -496,14 +514,19 @@ export function createApp() {
   ws.get('/lender/leads', wrap(async (req, res) => {
     const db = await leadsDb();
     if (!db.configured) return res.json({ configured: false, leads: [], runs: [] });
-    try { res.json({ configured: true, ...(await db.list(req.workspace.uuid)) }); } catch (e) { dbError(res, e); }
+    try { res.json({ configured: true, ...(await db.list(req.workspace.uuid, { schedule: await leadRules(req) })) }); } catch (e) { dbError(res, e); }
   }));
+
+  // The settings that say which leads are grade A (good) and which are grade B (the others).
+  const leadRules = async (req) => (await sched()).getSchedule(req.workspace.uuid);
+  const graded = async (req, rows) => (await import('./lender/schedule/rules.js')).withLeadGrade(rows, await leadRules(req));
 
   const sendLeadsCsv = async (req, res, ids) => {
     const db = await leadsDb();
     const { leadsToCsv } = await import('./lender/leadView.js');
     try {
-      const rows = await db.exportRows(req.workspace.uuid, ids);
+      const rows = await graded(req, await db.exportRows(req.workspace.uuid, ids));
+      if (!ids) rows.sort((a, b) => (a.grade || 'Z').localeCompare(b.grade || 'Z')); // good leads first, blocked last
       const slugName = String(req.workspace.name || 'workspace').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'workspace';
       res.set({ 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="lender-leads-${slugName}-${new Date().toISOString().slice(0, 10)}.csv"` });
       res.send(leadsToCsv(rows));
@@ -527,7 +550,7 @@ export function createApp() {
     try {
       const lead = await db.get(req.workspace.uuid, req.params.id);
       if (!lead) return res.status(404).json({ error: 'Lead not found' });
-      res.json(lead);
+      res.json((await graded(req, [lead]))[0]);
     } catch (e) { dbError(res, e); }
   }));
 
@@ -557,7 +580,7 @@ export function createApp() {
     if (!Number.isInteger(size) || size < 1 || size > 100) return res.status(400).json({ error: 'Batch size must be 1 to 100.' });
     const grades = BATCH_GRADES[b.grades || 'AB'];
     if (!grades) return res.status(400).json({ error: `Grades must be one of: ${Object.keys(BATCH_GRADES).join(', ')}.` });
-    try { res.status(201).json(await db.createBatch(req.workspace.uuid, { timezone, size, grades, by: req.who.email || null })); } catch (e) { dbError(res, e); }
+    try { res.status(201).json(await db.createBatch(req.workspace.uuid, { timezone, size, grades, by: req.who.email || null, schedule: await leadRules(req) })); } catch (e) { dbError(res, e); }
   }));
 
   const loadBatch = wrap(async (req, res, next) => {
@@ -573,7 +596,7 @@ export function createApp() {
   ws.get('/lender/batches/:batchId/call-sheet.html', loadBatch, wrap(async (req, res) => {
     const { renderCallSheet } = await repsMod();
     try {
-      const rows = await req.db.getMany(req.workspace.uuid, req.batch.lead_ids || []);
+      const rows = await graded(req, await req.db.getMany(req.workspace.uuid, req.batch.lead_ids || []));
       res.set({ 'content-type': 'text/html; charset=utf-8', 'content-disposition': `${req.query.download ? 'attachment' : 'inline'}; filename="${req.batch.id}-call-sheet.html"` });
       res.send(renderCallSheet(req.batch, rows));
     } catch (e) { dbError(res, e); }
@@ -582,7 +605,7 @@ export function createApp() {
   ws.get('/lender/batches/:batchId/leads.csv', loadBatch, wrap(async (req, res) => {
     const { leadsToCsv } = await import('./lender/leadView.js');
     try {
-      const rows = await req.db.exportRows(req.workspace.uuid, req.batch.lead_ids || []);
+      const rows = await graded(req, await req.db.exportRows(req.workspace.uuid, req.batch.lead_ids || []));
       res.set({ 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${req.batch.id}.csv"` });
       res.send(leadsToCsv(rows));
     } catch (e) { dbError(res, e); }

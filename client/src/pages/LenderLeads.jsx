@@ -136,7 +136,7 @@ export function LeadView({ lead, note, setNote, save, saving, err, raw, setRaw }
           <A href={lead.website}>{lead.domain || lead.website}</A>{lead.city || lead.state ? ` - ${[lead.city, lead.state].filter(Boolean).join(', ')}` : ''}
         </div>
         <div className="text-right">
-          {lead.blocked ? <Badge tone="bad">Blocked: {nice(lead.blocked)}</Badge> : null}
+          {lead.blocked ? <Badge tone="bad">Blocked: {nice(lead.blocked)}</Badge> : lead.grade ? <Badge tone={lead.grade === 'A' ? 'ok' : 'neutral'}>{lead.grade === 'A' ? 'Grade A: good lead' : 'Grade B: other lead'}</Badge> : null}
         </div>
       </div>
 
@@ -408,7 +408,7 @@ export default function LenderLeads({ api }) {
 
       <Card padded>
         <div className="flex flex-wrap items-center gap-2">
-          {LIST_FILTERS.map((g) => <Tab key={g.value} on={f.grade === g.value} onClick={() => setF({ ...f, grade: g.value })}>{g.label}</Tab>)}
+          {LIST_FILTERS.map((g) => <Tab key={g.value} on={f.grade === g.value} count={data && num({ LIVE: kpi.total, A: kpi.A, B: kpi.B, blocked: kpi.blocked }[g.value])} onClick={() => setF({ ...f, grade: g.value })}>{g.label}</Tab>)}
         </div>
         <div className="mt-3 grid gap-2 md:grid-cols-6">
           <input className={`${inputClass} md:col-span-2`} placeholder="Search company, owner, city, phone…" value={f.q} onChange={set('q')} />
@@ -452,7 +452,7 @@ export default function LenderLeads({ api }) {
                         return (
                           <tr key={l.id} className="cursor-pointer border-b border-line align-top hover:bg-bone" onClick={() => setOpen(l.id)}>
                             <td className="px-3 py-2.5 text-right font-mono text-xs" title={(() => { const c = completeness(l); return c.missing.length ? 'Missing: ' + c.missing.join(', ') : 'All data points found' })()}>{(() => { const c = completeness(l); return <>{c.have}/{c.of}{c.confirmed ? <div className="text-[11px] text-ok">{c.confirmed} confirmed</div> : null}</> })()}</td>
-                            <td className="px-3 py-2.5"><b className="text-ink">{l.company}</b>{l.blocked ? <> <Badge tone="bad">blocked</Badge></> : null}<div className="text-[11px] text-muted">{l.domain}</div></td>
+                            <td className="px-3 py-2.5"><b className="text-ink">{l.company}</b>{l.grade ? <> <Badge tone={l.grade === 'A' ? 'ok' : 'neutral'}>{l.grade}</Badge></> : null}{l.blocked ? <> <Badge tone="bad">blocked</Badge></> : null}<div className="text-[11px] text-muted">{l.domain}</div></td>
                             <td className="px-3 py-2.5">{l.owner_name ? <>{l.owner_name} {l.owner_confirmed && <Badge tone="ok">confirmed</Badge>}<div className="text-[11px] text-muted">{l.owner_title}</div></> : <span className="text-muted">-</span>}</td>
                             <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{l.owner_phone || <span className="text-muted">-</span>}{l.whatsapp ? <div className="text-[11px] text-muted">WhatsApp {l.whatsapp}</div> : null}</td>
                             <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">{bizPhone(l) || <span className="text-muted">-</span>}</td>
