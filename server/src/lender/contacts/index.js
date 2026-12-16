@@ -287,7 +287,7 @@ export async function findContacts(lender, opts = {}) {
   const usable = (e) => !['invalid', 'guess'].includes(e.status);
   const worthOwner = (published) => {
     const others = new Set([...biz.emails.filter(usable), ...webEmails, ...siteEmails].map((e) => e.value).filter((v) => v !== published?.value));
-    return noteWorth(lender, canStillBeGood(lender, rule, 'owner_email', { businessEmails: others.size }), 'owner_email');
+    return noteWorth(lender, canStillBeGood(lender, rule, 'owner_email', { businessEmails: others.size, ownerPublished: Boolean(published) }), 'owner_email');
   };
   if (rule && !dm) worthOwner(null);
   if (dm) {
@@ -330,7 +330,7 @@ export async function findContacts(lender, opts = {}) {
     const checkTool = method === 'millionverifier' ? TOOLS.millionverifier : TOOLS.smtp;
     const vals = Object.entries(statuses);
     if (!cand.candidates.length) t('owner_email', 'SMTP mailbox check', TOOLS.smtp, 'skipped', 'nothing to check');
-    else if (!method) t('owner_email', 'SMTP mailbox check', TOOLS.smtp, 'skipped', (await canSmtp()) ? 'mail server gave no answer' : 'outbound port 25 closed on this host (or SMTP_VERIFY=false) and no MillionVerifier key');
+    else if (!method) t('owner_email', 'SMTP mailbox check', TOOLS.smtp, 'skipped', worth && !worth.ok ? `not paid for: can't be a good lead (${worth.reason})` : (await canSmtp()) ? 'mail server gave no answer' : 'outbound port 25 closed on this host (or SMTP_VERIFY=false) and no MillionVerifier key');
     else if (cand.published) {
       const s = statuses[cand.published.value] || 'unknown';
       t('owner_email', checkLayer, checkTool, s === 'verified' ? 'confirmed' : s === 'invalid' ? 'rejected' : 'none',

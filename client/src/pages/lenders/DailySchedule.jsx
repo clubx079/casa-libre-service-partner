@@ -270,7 +270,7 @@ export default function DailySchedule({ api, canEdit = true, onChanged, initial 
         <section>
           <h3 className="mb-3 text-[13px] font-semibold text-ink">Daily limits</h3>
           <div className="grid gap-4 md:grid-cols-4">
-            <Field label="Fit points before paying" hint="Lenders that can't reach this many get free research only. Good leads so far had 30 or more.">
+            <Field label="Fit points before paying" hint="Lenders that can't reach this many get free research only. 15 is a medium fit; nearly all good leads had 30 or more.">
               <input className={inputClass} type="number" min="0" max="100" value={form.minFitPoints} onChange={(e) => set({ minFitPoints: e.target.value })} />
             </Field>
             <Field label="Max paid API spend per day (US$)" hint="Claude and DataForSEO together. The limits in Settings also apply.">

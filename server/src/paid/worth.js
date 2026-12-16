@@ -36,9 +36,10 @@ function bestCase(l, step) {
 /**
  * step: 'people' (before the owner search) | 'owner_email' | 'business_email' | 'final' (all contacts known).
  * opts.businessEmails: how many published business addresses there are to choose from (the contacts stage knows).
+ * opts.ownerPublished: the owner's address is published, so the lead may count as good without paying for it.
  * Returns { ok, reason, points }: points = the most the lender can reach from here.
  */
-export function canStillBeGood(lender, rule, step = 'final', { businessEmails = null } = {}) {
+export function canStillBeGood(lender, rule, step = 'final', { businessEmails = null, ownerPublished = false } = {}) {
   const best = bestCase(lender, step);
   const score = computeScore(best);
   const no = (reason) => ({ ok: false, reason, points: score.points });
@@ -50,7 +51,10 @@ export function canStillBeGood(lender, rule, step = 'final', { businessEmails = 
   if (rule.required.includes('business_email') && businessEmails === 0) return no(LABEL.business_email);
   const people = score.caps.find((c) => PEOPLE_CAPS.test(c));
   if (people && !rule.grades.includes('C')) return no(people === 'no decision maker' ? LABEL.owner_name : people);
-  if (!rule.grades.includes(score.grade) || score.points < (Number(rule.minPoints) || 0)) return no(`fit too weak (${score.points} points at best)`);
+  // The minimum fit only saves the search for an owner address. A lead that has one already can count as good, and a
+  // good lead always gets its addresses checked, whatever the minimum is.
+  const tooFew = ['people', 'owner_email'].includes(step) && !ownerPublished && score.points < (Number(rule.minPoints) || 0);
+  if (!rule.grades.includes(score.grade) || tooFew) return no(`fit too weak (${score.points} points at best)`);
   return { ok: true, reason: null, points: score.points };
 }
 

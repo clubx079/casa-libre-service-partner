@@ -32,9 +32,9 @@ export const SCHEDULE_DEFAULTS = {
   targetMax: 50, // ... aiming for this many
   saveMode: 'all', // 'all' = good leads + every other lead found on the way; 'good' = good leads only
   enrichOthers: true, // saveMode 'all': the other leads get the same free research as good ones (owner, contacts)
-  // Paid data only for lenders that can still be a good lead and can reach this many fit points. The 74 good leads
-  // found until 2026-12-16 had 30 to 97 points, so 25 leaves none of them out.
-  minFitPoints: 25,
+  // Paid data only for lenders that can still be a good lead and can reach this many fit points. 15 = the engine's
+  // medium fit, the least a good lead can have; nearly all good leads found until 2026-12-16 had 30 or more.
+  minFitPoints: 15,
   grades: ['A', 'B'], // fit levels (the engine's score: A strong, B medium, C weak) that can be a good lead
   time: '06:00',
   timezone: 'America/New_York',

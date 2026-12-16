@@ -40,13 +40,13 @@ describe('can this lender still be a good lead', () => {
     expect(ask({ signals: { ...lender().signals, googleAds: { running: true, liveAds30d: 30, adCount: 80 } } }).reason).toMatch(/markets heavily/);
   });
 
-  it('a minimum fit from the schedule, 25 points unless changed; it does not change what a good lead is', () => {
+  it('a minimum fit from the schedule, 15 points (medium fit) unless changed; it does not change what a good lead is', () => {
     const top = canStillBeGood(lender(), rule, 'owner_email', { businessEmails: 1 }).points;
     expect(canStillBeGood(lender(), { ...rule, minPoints: top }, 'owner_email', { businessEmails: 1 }).ok).toBe(true);
     expect(canStillBeGood(lender(), { ...rule, minPoints: top + 1 }, 'owner_email', { businessEmails: 1 }).reason).toMatch(/fit too weak/);
-    expect(cleanSchedule({}).value.minFitPoints).toBe(25);
+    expect(cleanSchedule({}).value.minFitPoints).toBe(15);
     expect(cleanSchedule({ minFitPoints: 101 }).errors[0]).toMatch(/Fit points/);
-    expect(goodRule({ grades: ['A'], required: [] }).minPoints).toBe(25); // schedules saved before the setting existed
+    expect(goodRule({ grades: ['A'], required: [] }).minPoints).toBe(15); // schedules saved before the setting existed
     const row = { grade: 'B', points: 16, website: 'x', owner_name: 'x', owner_email: 'x', business_email: 'x' };
     expect(isGoodLead(row, SCHEDULE_DEFAULTS)).toBe(true);
     expect(scheduledEngine({ goodRule: rule }).goodRule).toEqual(rule);
@@ -84,6 +84,17 @@ describe('email checks stop as soon as a lender can not be good', () => {
     expect(isOwner(asked[0])).toBe(true);
     expect(l.contacts.owner.email).toBe(null);
     expect(l.paidFor).toMatchObject({ ok: false, step: 'business_email', reason: 'no owner email confirmed' });
+  });
+
+  it('a lead that can count as good with its published owner address is always checked, also below the minimum fit', async () => {
+    const l = lender({ contacts: emails('info@acme.com') });
+    const asked = [];
+    await withRunSpend({ target: {}, goodRule: { ...rule, minPoints: 100 } }, () => findContacts(l, {
+      site: { home: { url: 'https://acme.com', html: '<a href="mailto:maria@acme.com">maria@acme.com</a> info@acme.com', text: 'maria@acme.com info@acme.com' }, all: [{ url: 'https://acme.com', html: '<a href="mailto:maria@acme.com">maria@acme.com</a> info@acme.com', text: 'maria@acme.com info@acme.com' }], team: [] },
+      fetch: async (url) => ({ status: 404, url, body: '' }), mv: async (e) => { asked.push(e); return 'verified'; }, skipSec: true, skipAapl: true, skipSitemap: true, render: false, search: null,
+    }));
+    expect(asked).toEqual(['maria@acme.com', 'info@acme.com']);
+    expect(l.paidFor.ok).toBe(true);
   });
 
   it('owner confirmed: business addresses until one exists, not all of them', async () => {
