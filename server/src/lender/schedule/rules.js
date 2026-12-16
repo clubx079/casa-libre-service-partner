@@ -31,7 +31,10 @@ export const SCHEDULE_DEFAULTS = {
   target: 40, // good leads a day: at least this many ...
   targetMax: 50, // ... aiming for this many
   saveMode: 'all', // 'all' = good leads + every other lead found on the way; 'good' = good leads only
-  enrichOthers: true, // saveMode 'all': the other leads get the same full research as good ones
+  enrichOthers: true, // saveMode 'all': the other leads get the same free research as good ones (owner, contacts)
+  // Paid data only for lenders that can still be a good lead and can reach this many fit points. The 74 good leads
+  // found until 2026-12-16 had 30 to 97 points, so 25 leaves none of them out.
+  minFitPoints: 25,
   grades: ['A', 'B'], // fit levels (the engine's score: A strong, B medium, C weak) that can be a good lead
   time: '06:00',
   timezone: 'America/New_York',
@@ -73,6 +76,7 @@ export function cleanSchedule(input = {}, current = SCHEDULE_DEFAULTS) {
     grokMode: ['auto', 'manual', 'off'].includes(b.grokMode) ? b.grokMode : 'auto',
     collect: POINT_KEYS.filter((k) => DATA_POINTS[k].always || list(b.collect).includes(k)),
     required: POINT_KEYS.filter((k) => list(b.required).includes(k)),
+    minFitPoints: number('minFitPoints', 'Fit points needed before paying', 0, 100),
     maxSpendUsd: number('maxSpendUsd', 'Paid API spend per day (US$)', 0, 100, false),
     maxEmailChecks: number('maxEmailChecks', 'Email checks per day', 0, 5000),
     maxHours: number('maxHours', 'Hours per day', 1, 23),
@@ -140,6 +144,9 @@ export function isGoodLead(row, s) {
   if (!row || row.blocked || !s.grades.includes(row.grade)) return false;
   return s.required.every((k) => DATA_POINTS[k].has(row, row.data));
 }
+
+/** What src/paid/worth.js needs to know before each paid call. */
+export const goodRule = (s) => ({ grades: s.grades, required: s.required, minPoints: s.minFitPoints ?? SCHEDULE_DEFAULTS.minFitPoints });
 
 /** Blocked reason of a lead that is kept only so it is never researched (or paid for) again: saveMode 'good'. */
 export const NOT_GOOD = 'not_a_good_lead';

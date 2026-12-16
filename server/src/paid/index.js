@@ -275,6 +275,8 @@ const runScope = new AsyncLocalStorage();
 export function withRunSpend(holder, fn) { return runScope.run(holder, fn); }
 /** True inside a run that researches every lead in full (daily schedule, "research the other leads fully"). */
 export const runEnrichesAll = () => Boolean(runScope.getStore()?.enrichAll);
+/** The daily schedule's good-lead rule for this run ({ grades, required, minPoints }) or null: see ./worth.js. */
+export const runGoodRule = () => runScope.getStore()?.goodRule || null;
 
 // ---------- tests ----------
 

@@ -7,6 +7,7 @@ import pLimit from 'p-limit';
 import { newLender, mergeLenders } from './schema.js';
 import { knownMatch, knownKeys } from './known.js';
 import { HOPELESS_CAPS } from '../paid/gate.js';
+import { canStillBeGood, worthCounts } from '../paid/worth.js';
 import { runDirFor, loadState, saveState, writeOutputs } from './export.js';
 
 export const PIPELINE_STAGES = ['discover', 'qualify', 'signals', 'score', 'people', 'contacts', 'rescore', 'grok', 'rank'];
@@ -73,7 +74,9 @@ function newState({ name, runDir, opts }) {
  *  stageOpts: { discover: {...}, qualify: { llm:false }, ... } passed to the stage functions
  *  grok: { mode: 'auto'|'webhook'|'manual'|'off', batchSize }
  *  spendCap: { usd, checks } this run may spend on paid APIs (daily schedule); on top of the Paid APIs page limits
- *  enrichAll: every kept lead gets the full research (people, contacts, paid data), not only the well-fitting ones
+ *  enrichAll: every kept lead gets the full research (people, contacts), not only the well-fitting ones
+ *  goodRule: { grades, required, minPoints } paid calls only for lenders that can still become a good lead by this
+ *    rule (src/paid/worth.js); the others keep what the free research found. Best fit first, so a limit hits the weakest
  *  modules: stage function overrides (tests); log(msg); onLender(lender, stage); onStage(stage, stats, state)
  *  onProgress(stage, done, total, state): when a stage starts and after every lender of it
  * Returns the final state.
@@ -81,7 +84,7 @@ function newState({ name, runDir, opts }) {
 export async function runLenderPipeline(opts = {}) {
   // Paid API spend of this run collects in state.spend (src/paid: limits, cache, usage).
   const { withRunSpend } = await import('../paid/index.js');
-  const holder = { target: null, cap: opts.spendCap || null, enrichAll: Boolean(opts.enrichAll) };
+  const holder = { target: null, cap: opts.spendCap || null, enrichAll: Boolean(opts.enrichAll), goodRule: opts.goodRule || null };
   return withRunSpend(holder, () => runPipeline(opts, holder));
 }
 
@@ -90,7 +93,7 @@ async function runPipeline(opts, spendHolder) {
     name, states = [], counties = [], limit = 60, stages = null, from = null, seedLenders = null, candidates = null,
     timeBudgetMs = null, signal = null, isCancelled = () => false, stageOpts = {}, grok = {},
     modules = {}, log = () => {}, onLender = () => {}, onStage = () => {}, onProgress = () => {}, excludeIds = null,
-    enrich = false, baseline = null,
+    enrich = false, baseline = null, goodRule = null,
   } = opts;
   if (!name) throw new Error('run name required');
   if (from && !PIPELINE_STAGES.includes(from)) throw new Error(`unknown stage "${from}" (one of ${PIPELINE_STAGES.join(', ')})`);
@@ -131,13 +134,14 @@ async function runPipeline(opts, spendHolder) {
   const sOpts = (s) => ({ log: (m) => log(`${s}: ${m}`), onLog: (m) => log(`${s}: ${m}`), shouldStop, ...noLlm, ...(stageOpts[s] || {}) });
 
   // ---- per-lender stage runner ----
-  async function perLender(stage, fn, { filter = () => true, stamp = stage } = {}) {
+  async function perLender(stage, fn, { filter = () => true, stamp = stage, bestFirst = false } = {}) {
     const stats = { in: 0, ran: 0, errors: 0, skipped: 0, ms: 0 };
     const started = Date.now();
     const pool = state.lenders.filter((l) => !l.blocked && filter(l));
     stats.in = pool.length;
     const todo = pool.filter((l) => forced.has(stage) || !l.stages?.[stamp]);
     stats.skipped = pool.length - todo.length;
+    if (bestFirst) todo.sort((a, b) => (b.score?.points ?? 0) - (a.score?.points ?? 0));
     let visited = 0;
     onProgress(stage, 0, todo.length, state);
     const limitFn = pLimit(conc(stage));
@@ -262,13 +266,18 @@ async function runPipeline(opts, spendHolder) {
         if (fn && stage === 'score') { const scoreFn = fn; fn = (l, o) => scoreFn(l, { ...o, whyFit: false }); }
         if (!fn) { log(`${stage}: module not available, skipped`); result.stats.skippedStage = true; } else result = await perLender(stage, fn);
       } else if (stage === 'people' || stage === 'contacts') {
-        const fn = fns[STAGE_FN[stage]];
+        let fn = fns[STAGE_FN[stage]];
+        if (fn && stage === 'people' && goodRule) {
+          // Claude reads team pages only for lenders that can still be good; the others get the page rules alone.
+          const search = fn;
+          fn = (l, o) => search(l, canStillBeGood(l, goodRule, 'people').ok ? o : { ...o, llm: false });
+        }
         // Lenders already capped to C by permanent facts (heavy marketing, unreachable site, wrong type)
         // don't need the expensive people/contact search.
         const capped = (l) => (l.score?.caps || []).some((c) => (opts.enrichAll ? HOPELESS_CAPS.test(c) : !/no decision maker|no contact/i.test(c)));
         const filter = (l) => !(opts.skipCapped !== false && capped(l));
         if (!fn) { log(`${stage}: module not available, skipped`); result.stats.skippedStage = true; } else {
-          result = await perLender(stage, fn, { filter });
+          result = await perLender(stage, fn, { filter, bestFirst: Boolean(goodRule) });
           const n = state.lenders.filter((l) => !l.blocked && !filter(l)).length;
           if (n) { result.stats.cappedSkipped = n; log(`${stage}: ${n} lenders already C (marketing/site/type), not searched`); }
           if (stage === 'contacts') {
@@ -282,6 +291,11 @@ async function runPipeline(opts, spendHolder) {
               for (const field of ['owner', 'owner_linkedin']) tr(l, { stage, field, layer: 'Owner search', tool: TL.rules, result: 'skipped', detail: `not searched: lender already graded C (${(l.score?.caps || []).join('; ')})` });
             }
           }
+        }
+        if (stage === 'contacts' && goodRule) {
+          for (const l of state.lenders) if (!l.blocked && !l.paidFor) { const w = canStillBeGood(l, goodRule, 'owner_email'); l.paidFor = { ok: false, reason: w.reason || 'not searched', step: 'owner_email', points: w.points }; }
+          const w = worthCounts(state.lenders) || { yes: 0, no: 0, why: {} };
+          log(`paid data: ${w.yes} lenders can be good leads, ${w.no} can't and cost nothing (${Object.entries(w.why).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(', ') || 'none'})`);
         }
         if (stage === 'contacts' && baseline?.size) {
           // Re-enrich: what we knew before stays unless this run proved it wrong (see enrich.js mergeEnriched).
@@ -302,7 +316,8 @@ async function runPipeline(opts, spendHolder) {
           forced.add('rescore');
           // Paid data (DataForSEO) only for good leads, then the final grade + the Claude sentence (src/paid/gate.js).
           const paid = opts.paidSignals || (await import('./paidSignals.js')).addPaidSignals;
-          result = await perLender('rescore', async (l, o) => fn(await paid(l, o), { ...o, whyFit: true }), { stamp: 'rescore' });
+          const sentence = (l) => !goodRule || canStillBeGood(l, goodRule, 'final').ok;
+          result = await perLender('rescore', async (l, o) => { const x = await paid(l, o); return fn(x, { ...o, whyFit: sentence(x) }); }, { stamp: 'rescore', bestFirst: Boolean(goodRule) });
         }
       } else if (stage === 'grok') {
         const mode = grok.mode || 'auto';

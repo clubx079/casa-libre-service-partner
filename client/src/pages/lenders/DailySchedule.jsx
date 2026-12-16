@@ -43,7 +43,7 @@ export const DATA_POINTS = [
 const zoneName = (z) => ZONES.find(([x]) => x === z)?.[1] || z
 const dayName = (k) => DAYS.find(([x]) => x === k)?.[1] || k
 const usd = (n) => `US$${(Number(n) || 0).toFixed(2)}`
-const FIELDS = ['target', 'targetMax', 'saveMode', 'enrichOthers', 'grades', 'time', 'timezone', 'days', 'allStates', 'states', 'grokMode', 'collect', 'required', 'maxSpendUsd', 'maxEmailChecks', 'maxHours']
+const FIELDS = ['target', 'targetMax', 'saveMode', 'enrichOthers', 'grades', 'time', 'timezone', 'days', 'allStates', 'states', 'grokMode', 'collect', 'required', 'minFitPoints', 'maxSpendUsd', 'maxEmailChecks', 'maxHours']
 
 // The engine's fit level (points for lending activity, ads, reviews, traffic, website, owner). Not the same as the
 // lead's grade: grade A = good lead (right fit + every must-have), grade B = every other lead.
@@ -53,6 +53,13 @@ const SAVE_MODES = [
   ['good', 'Good leads only', 'Only good leads show in Lender leads. The others go to the Blocked tab, so they are never researched or paid for again.'],
 ]
 const range = (min, max) => (Number(max) > Number(min) ? `${num(min)} to ${num(max)}` : num(min))
+// Which lenders of a round paid data was bought for: only those that could still become a good lead.
+const paidText = (w) => {
+  if (!w) return ''
+  if (!w.yes) return 'no lender could become a good lead, so no paid data was bought'
+  return `paid data for ${num(w.yes)} of ${num(w.yes + w.no)} lenders`
+}
+const whyNot = (w) => Object.entries(w?.why || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, n]) => `${num(n)} ${k}`).join(', ')
 const others = (t) => Math.max(0, (t?.saved || 0) - (t?.good || 0))
 
 /** Server settings -> form values (grades as switches, states as text). */
@@ -123,7 +130,8 @@ export default function DailySchedule({ api, canEdit = true, onChanged, initial 
   const summary = `Every ${form.days.length === 7 ? 'day' : form.days.map((d) => DAYS.find(([k]) => k === d)[1]).join(', ')} at ${form.time} `
     + `${ZONES.find(([z]) => z === form.timezone)?.[1] || form.timezone}: find new lenders in ${form.allStates ? 'all US states' : states.join(', ')} `
     + `until ${range(target || 0, targetMax || 0)} good leads (${FITS.filter(([g]) => form.grades[g]).map(([, l]) => l.toLowerCase()).join(' or ')} fit${form.required.length ? `, with ${form.required.map(label).join(', ').toLowerCase()}` : ''}) are saved. `
-    + (form.saveMode === 'good' ? 'Other lenders found on the way are left out of the list.' : `Every other lender found on the way is saved as Grade B${form.enrichOthers ? ' and researched just as fully' : ', with basic research only for weak ones'}.`)
+    + (form.saveMode === 'good' ? 'Other lenders found on the way are left out of the list.' : `Every other lender found on the way is saved as Grade B${form.enrichOthers ? ' and researched with the free sources' : ', with basic research only for weak ones'}.`)
+    + ` Paid data is bought only for lenders that can still be a good lead and can reach ${num(form.minFitPoints)} fit points.`
 
   return (
     <Card title="Daily lead schedule" note="Runs on the server every day and keeps finding new lenders until enough good leads are saved. Lenders already in Lender leads (same website, company name or phone) are skipped before anything is paid for."
@@ -183,7 +191,7 @@ export default function DailySchedule({ api, canEdit = true, onChanged, initial 
             {form.saveMode !== 'good' && (
               <label className="mt-2.5 flex items-start gap-2 text-[13px] text-body">
                 <input type="checkbox" className="mt-0.5" checked={form.enrichOthers} onChange={(e) => set({ enrichOthers: e.target.checked })} />
-                <span>Research the other leads fully too<span className="block text-[11px] text-muted">Owner, contacts, email checks and website traffic for every saved lead, also the weak ones. Costs about US$0.012 more for each weak lead. Off: weak ones get only the website check.</span></span>
+                <span>Research the other leads too<span className="block text-[11px] text-muted">Owner and contacts from the free sources for every saved lead, also the weak ones. Costs nothing: paid data is bought only for lenders that can be a good lead. Off: weak ones get only the website check.</span></span>
               </label>
             )}
           </div>
@@ -261,7 +269,10 @@ export default function DailySchedule({ api, canEdit = true, onChanged, initial 
 
         <section>
           <h3 className="mb-3 text-[13px] font-semibold text-ink">Daily limits</h3>
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 md:grid-cols-4">
+            <Field label="Fit points before paying" hint="Lenders that can't reach this many get free research only. Good leads so far had 30 or more.">
+              <input className={inputClass} type="number" min="0" max="100" value={form.minFitPoints} onChange={(e) => set({ minFitPoints: e.target.value })} />
+            </Field>
             <Field label="Max paid API spend per day (US$)" hint="Claude and DataForSEO together. The limits in Settings also apply.">
               <input className={inputClass} type="number" min="0" step="0.5" value={form.maxSpendUsd} onChange={(e) => set({ maxSpendUsd: e.target.value })} />
             </Field>
@@ -320,6 +331,7 @@ function Progress({ day }) {
       <div className="h-2 overflow-hidden rounded-pill bg-card"><div className="h-full rounded-pill bg-ok" style={{ width: `${pct}%` }} /></div>
       {r && <p className="mt-2 text-[12px] text-body">Round {r.n}{r.try > 1 ? ` (try ${r.try} after the last one broke off)` : ''}: up to {r.limit} new lenders in {roundPlace(r)}. Leads are saved and counted when the round ends.</p>}
       {day.now?.doing && <p className="mt-1 text-[12px] text-ink">Right now: {day.now.doing}{day.now.found ? ` (${num(day.now.found)} new lenders found in this round)` : ''}</p>}
+      {day.now?.worth && <p className="mt-1 text-[12px] text-body">This round: {paidText(day.now.worth)}{day.now.worth.no ? `. Not paid for: ${whyNot(day.now.worth)}` : ''}.</p>}
     </div>
   )
 }
@@ -345,7 +357,7 @@ function DayRow({ d }) {
         <tr className="border-b border-line bg-bone/50"><td colSpan={6} className="px-4 py-3 text-[12px] text-body">
           {why.length > 0 && <p className="mb-2">Right fit, but not good leads: {why.join(', ')}.</p>}
           <ul className="space-y-1">
-            {d.rounds.map((r) => <li key={r.jobId}>Round {r.n}{r.try > 1 ? ` (try ${r.try})` : ''}: {r.status === 'running' ? 'running' : `${num(r.good)} good, ${num(others(r))} others${r.hidden ? `, ${num(r.hidden)} left out` : ''}, ${num(r.minutes)} min`}{r.status !== 'completed' && r.status !== 'running' ? `, ${r.status}${r.error ? `: ${r.error}` : ''}` : ''} <span className="text-muted">({roundPlace(r)})</span></li>)}
+            {d.rounds.map((r) => <li key={r.jobId}>Round {r.n}{r.try > 1 ? ` (try ${r.try})` : ''}: {r.status === 'running' ? 'running' : `${num(r.good)} good, ${num(others(r))} others${r.hidden ? `, ${num(r.hidden)} left out` : ''}, ${num(r.minutes)} min${r.worth ? `, ${usd(r.usd)}, ${paidText(r.worth)}` : ''}`}{r.status !== 'completed' && r.status !== 'running' ? `, ${r.status}${r.error ? `: ${r.error}` : ''}` : ''} <span className="text-muted">({roundPlace(r)})</span></li>)}
             {!d.rounds.length && <li>No round was started.</li>}
           </ul>
         </td></tr>

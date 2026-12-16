@@ -7,8 +7,9 @@ import { computeScore } from './score.js';
 import { lookupDataForSeo, dataForSeoConfigured, dataForSeoEvidence } from './signals/dataforseo.js';
 import { marketingSummary } from './signals/marketing.js';
 import { trace, clearTrace, TOOLS } from './trace.js';
-import { getPaidSettings, runEnrichesAll } from '../paid/index.js';
+import { getPaidSettings, runEnrichesAll, runGoodRule } from '../paid/index.js';
 import { dataForSeoGate } from '../paid/gate.js';
+import { canStillBeGood } from '../paid/worth.js';
 
 const DAY = 86400000;
 const LAYER = 'DataForSEO (Google traffic, Google Ads, keywords)';
@@ -46,7 +47,11 @@ export async function addPaidSignals(lender, opts = {}) {
   if (!opts.lookup && !dataForSeoConfigured()) { T('skipped', 'DataForSEO not configured'); return lender; }
   const settings = opts.settings || (await getPaidSettings()).dataforseo;
   const score = computeScore(lender);
-  const gate = dataForSeoGate(lender, score, settings, { all: runEnrichesAll() });
+  // Daily schedule: everything else is known by now, so this is bought only for leads that are good.
+  const rule = runGoodRule();
+  const worth = rule ? canStillBeGood(lender, rule, 'final') : { ok: true };
+  if (!worth.ok) { T('skipped', `not bought: can't be a good lead (${worth.reason})`); return lender; }
+  const gate = dataForSeoGate(lender, score, settings, { all: !rule && runEnrichesAll() });
   if (!gate.ok) { T('skipped', `not bought: ${gate.reason}`); return lender; }
   const d = await (opts.lookup || lookupDataForSeo)(lender.domain);
   if (d?.ok) {

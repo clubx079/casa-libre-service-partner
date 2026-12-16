@@ -13,7 +13,7 @@ import { col, jobsRepo } from '../../db.js';
 import { leadDb } from '../leadDb.js';
 import {
   SCHEDULE_DEFAULTS, cleanSchedule, dueToday, nextStart, isGoodLead, missingPoints, nextSource, advanceCursor, roundLimit,
-  stopReason, dayTotals, spendOf, engineSwitches, MAX_TRIES, NOT_GOOD, zoned,
+  stopReason, dayTotals, spendOf, engineSwitches, goodRule, MAX_TRIES, NOT_GOOD, zoned,
 } from './rules.js';
 
 const KEEP_DAYS = 60;
@@ -122,7 +122,7 @@ async function startRound(ws, s, day, round, deps) {
   const input = {
     name: `${day.id}-daily-r${round.n}`, states: round.states, counties: [], limit: round.limit, from: null, onlyGold: false,
     timeBudgetMin: ROUND_MINUTES, grokMode: s.grokMode, skipKnown: true, grokDiscover: false, grokDiscoverDays: 7, useGrokCandidates: true,
-    scheduled: { day: day.id, round: round.n, try: round.try, source: round.source, cities: round.cities, engine: engineSwitches(s),
+    scheduled: { day: day.id, round: round.n, try: round.try, source: round.source, cities: round.cities, engine: engineSwitches(s), goodRule: goodRule(s),
       ...(s.saveMode === 'good' ? { goodOnly: { grades: s.grades, required: s.required } } : {}),
       cap: { usd: Math.max(0, s.maxSpendUsd - t.usd), checks: Math.max(0, s.maxEmailChecks - t.checks) } },
   };
@@ -141,7 +141,7 @@ async function settleRound(ws, s, day, round, job, deps) {
   Object.assign(round, {
     status: job.status, error: job.error || null, missing: stats.missing?.length ? stats.missing : null, resumed: Boolean(stats.resumed),
     checked: stats.lenders || 0, saved: rows.filter((r) => !r.blocked).length, hidden: rows.filter((r) => r.blocked === NOT_GOOD).length, good: rows.filter((r) => isGoodLead(r, s)).length,
-    missingPoints: missingPoints(rows.map((r) => (r.blocked === NOT_GOOD ? { ...r, blocked: null } : r)), s), usd: spend.usd, checks: spend.checks, minutes: Math.round((stats.elapsedMs || 0) / 60000), finishedAt: job.finishedAt || now.toISOString(),
+    missingPoints: missingPoints(rows.map((r) => (r.blocked === NOT_GOOD ? { ...r, blocked: null } : r)), s), usd: spend.usd, checks: spend.checks, worth: stats.worth || null, minutes: Math.round((stats.elapsedMs || 0) / 60000), finishedAt: job.finishedAt || now.toISOString(),
   });
   if (job.status === 'completed' && !round.missing) {
     const cursor = (await kvGet(key.cursor(ws))) || {};
@@ -234,6 +234,6 @@ export async function scheduleView(ws, now = new Date()) {
   // What the round that is going does right now ("Finding owners: 12 of 40").
   const round = running?.rounds[running.rounds.length - 1];
   const stats = round?.status === 'running' ? (await jobsRepo.get(ws, round.jobId).catch(() => null))?.stats : null;
-  if (stats) running.now = { doing: stats.doing || null, found: stats.found ?? null };
+  if (stats) running.now = { doing: stats.doing || null, found: stats.found ?? null, worth: stats.worth || null };
   return { schedule: out, today, next: nextStart(schedule, now, doneToday(days, today)), running, days, scheduler: { on: Boolean(st.timer), lastTick: st.lastTick, lastError: st.lastError } };
 }

@@ -18,7 +18,8 @@ import { searchDomainEmails } from './websearch.js';
 import { findBiggerPocketsProfile } from './biggerpockets.js';
 import { verifyCandidates, smtpVerify, port25Open, millionVerify, knownCatchAll } from './verify.js';
 import { leadQualityFor } from '../../paid/gate.js';
-import { runEnrichesAll } from '../../paid/index.js';
+import { canStillBeGood, noteWorth } from '../../paid/worth.js';
+import { runEnrichesAll, runGoodRule } from '../../paid/index.js';
 import { lenderCountry, isUsRecord, usOnlyReason } from '../schema.js';
 import { collectWhatsApp, normalizeWhatsApp, addWhatsApp } from './whatsapp.js';
 
@@ -280,6 +281,15 @@ export async function findContacts(lender, opts = {}) {
   let smtpOpen = null;
   const canSmtp = async () => { if (smtpOpen === null) smtpOpen = opts.smtp ? true : await port25Open(); return smtpOpen; };
   const controls = siteEmails.filter((e) => domain && e.value.endsWith('@' + domain)).sort((a, b) => isGenericEmail(b.value) - isGenericEmail(a.value)).map((e) => e.value);
+  // Daily schedule: MillionVerifier only while this lender can still be a good lead (src/paid/worth.js), asked again
+  // after each answer. All free sources above were read first, so we know whether it publishes a business address.
+  const rule = business ? null : runGoodRule();
+  const usable = (e) => !['invalid', 'guess'].includes(e.status);
+  const worthOwner = (published) => {
+    const others = new Set([...biz.emails.filter(usable), ...webEmails, ...siteEmails].map((e) => e.value).filter((v) => v !== published?.value));
+    return noteWorth(lender, canStillBeGood(lender, rule, 'owner_email', { businessEmails: others.size }), 'owner_email');
+  };
+  if (rule && !dm) worthOwner(null);
   if (dm) {
     // Per-layer verdicts for the trail: was an address of the owner printed there?
     const ownerOn = (arr) => arr.find((e) => emailBelongsTo(e.value, dm, people));
@@ -300,15 +310,17 @@ export async function findContacts(lender, opts = {}) {
 
     const cand = ownerEmailCandidates({ dm, people, emails: [...siteEmails, ...webEmails, ...grokEmails], domain });
     let statuses = {}; let method = null;
+    const worth = rule ? worthOwner(cand.published) : null;
+    if (worth?.ok && !cand.candidates.length) noteWorth(lender, { ...worth, ok: false, reason: 'no owner email to check' }, 'owner_email');
     if (cand.candidates.length) {
       const checkDomain = (cand.candidates[0].split('@')[1]) || domain;
       // Pattern guesses on a freemail domain make no sense.
       if (!cand.published && isFreemail(cand.candidates[0])) cand.candidates = [];
       else {
         // MillionVerifier credits only for good leads (src/paid/gate.js); others use the free SMTP probe when it works.
-        const q = leadQualityFor(lender, { all: runEnrichesAll() });
-        if (!q.good && !opts.mv) note(`MillionVerifier not used: ${q.reason}`);
-        const v = await verifyCandidates(checkDomain, cand.published ? cand.candidates : cand.candidates.slice(0, 6), { mv: opts.mv, noMv: !q.good && !opts.mv, smtp: opts.smtp, controls: checkDomain === domain ? controls : [] });
+        const q = worth ? { good: worth.ok, reason: `can't be a good lead (${worth.reason})` } : leadQualityFor(lender, { all: runEnrichesAll() });
+        if (!q.good && (rule || !opts.mv)) note(`MillionVerifier not used: ${q.reason}`);
+        const v = await verifyCandidates(checkDomain, cand.published ? cand.candidates : cand.candidates.slice(0, 6), { mv: opts.mv, noMv: !q.good && (Boolean(rule) || !opts.mv), smtp: opts.smtp, controls: checkDomain === domain ? controls : [] });
         ({ statuses, method } = v);
         if (v.unreliable) { smtpUnreliable = true; note('mail server rejected addresses the lender publishes; SMTP rejections ignored'); }
       }
@@ -364,14 +376,21 @@ export async function findContacts(lender, opts = {}) {
   // Business emails: with a MillionVerifier key every unchecked address (up to 5) is checked there, one by one
   // (a catch-all answer marks the rest of that domain catch-all, no more credits). Without a key, addresses on the
   // lender domain get one free SMTP session when port 25 works. opts.verifyBusiness=false turns MillionVerifier off.
-  const useMv = opts.verifyBusiness !== false && (Boolean(opts.mv) || Boolean(process.env.MILLIONVERIFIER_API_KEY));
+  // Daily schedule: only when the owner's email worked out, best address first, and one that exists is enough.
+  if (rule && lender.paidFor?.ok) noteWorth(lender, canStillBeGood(lender, rule, 'business_email', { businessEmails: biz.emails.filter(usable).length }), 'business_email');
+  const notWorth = Boolean(rule) && !lender.paidFor?.ok;
+  const useMv = !notWorth && opts.verifyBusiness !== false && (Boolean(opts.mv) || Boolean(process.env.MILLIONVERIFIER_API_KEY));
   const unchecked = biz.emails.filter((e) => e.status === 'unknown' || e.status === 'seen' || !e.status);
+  if (rule) unchecked.sort((a, b) => Number(Boolean(a.generic)) - Number(Boolean(b.generic)));
+  const enough = () => Boolean(rule) && biz.emails.some((e) => ['verified', 'catch_all'].includes(e.status));
+  if (notWorth && unchecked.length) t('business_email', 'MillionVerifier mailbox check', TOOLS.millionverifier, 'skipped', `not paid for: can't be a good lead (${lender.paidFor.reason})`);
   if (useMv && unchecked.length) {
     const mv = opts.mv || millionVerify;
     const catchAll = new Set();
     for (const e of unchecked.slice(0, 5)) {
       const d = String(e.value).split('@')[1] || '';
       if (catchAll.has(d) || (!opts.mv && (await knownCatchAll(d)))) { e.status = 'catch_all'; continue; }
+      if (enough()) continue;
       e.status = await mv(e.value);
       if (e.status === 'catch_all') catchAll.add(d);
     }

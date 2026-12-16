@@ -9,6 +9,7 @@ import { scrapeGoogleMaps } from './sources/googleMaps.js';
 import { searchOsm } from './sources/osm.js';
 import { searchPlacesApi } from './sources/places.js';
 import { baseLeadFromPlace } from './enrich/index.js';
+import { worthCounts } from './paid/worth.js';
 import { runBusinessEngine, mergeReenriched, slimLead } from './business/engine.js';
 import { placeOutsideCountry, majorityCountry } from './business/country.js';
 import { rootDomain } from './extract.js';
@@ -366,6 +367,7 @@ export function scheduledEngine(sc) {
     ...(e.dataForSeo === false ? { paidSignals: async (l) => l } : {}),
     spendCap: sc.cap || null,
     enrichAll: Boolean(e.enrichAll),
+    goodRule: sc.goodRule || null,
   };
 }
 
@@ -406,6 +408,7 @@ function lenderStats(state, stage, t0) {
     gradeC: kept.filter((l) => l.score?.grade === 'C').length,
     withDecisionMaker: kept.filter((l) => l.decisionMaker).length,
     spend: state?.spend || null, // paid API use of this run (src/paid)
+    worth: worthCounts(kept), // lenders paid data was allowed for, and why not for the others (daily schedule)
     rssMb: rssMb(),
     // Daily schedule: how many lenders discovery found, whether it finished, and whether an earlier try was resumed.
     found: state?.stageStats?.discover ? (state.stageStats.discover.ran || 0) - (state.stageStats.discover.blocked || 0) : null,

@@ -28,6 +28,9 @@ matcher via the free ddgs helper) stays and is reused. Its known accuracy proble
   dev usage small), **MillionVerifier** (`MILLIONVERIFIER_API_KEY`, not bought yet: code it, fall back
   when missing), **Grok** only through our Grok Pro bot (the admin's bot job/report protocol), NOT the xAI API.
   Nothing else paid.
+- Order of work in a daily schedule round: free research for every lender, then paid calls only while the lender can
+  still become a good lead (`server/src/paid/worth.js`), best fit first: owner email, then business email until one exists,
+  then DataForSEO (good leads only). The others are always saved with what the free research found.
 - Never print secrets (keys, passwords) in output or logs.
 - Never send an email, message, form or post to anyone. SMTP checks stop at RCPT TO (no DATA).
 - Never log in to LinkedIn or fetch linkedin.com pages directly; LinkedIn URLs come from search results,
