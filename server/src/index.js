@@ -6,6 +6,7 @@ import { probeLlm } from './enrich/people.js';
 import { ensureStarted, stopSearchHelper } from './searchHelper.js';
 import { noteProcessProblem } from './jobs.js';
 import { startScheduler, stopScheduler } from './lender/schedule/index.js';
+import { startAppleTester, stopAppleTester } from './appleTester.js';
 
 // A stray promise rejection or exception inside a job must not kill the server (and every running job with it):
 // log it, record it on the running job, keep serving.
@@ -31,6 +32,9 @@ const server = createApp().listen(config.port, config.host, () => console.log(`L
 // It starts after the free search helper (owner search needs it), or after a minute without it.
 Promise.race([helper.catch(() => {}), new Promise((r) => setTimeout(r, 60000))]).then(() => { if (startScheduler()) console.log('Daily lead schedule running'); });
 
-const shutdown = async () => { stopScheduler(); server.close(); stopSearchHelper(); await closeBrowser(); process.exit(0); };
+// Adds Roland to the Casa-Libre Test testers once they accepted Apple's invite, then stops for good (src/appleTester.js).
+if (startAppleTester()) console.log('Apple tester job running');
+
+const shutdown = async () => { stopScheduler(); stopAppleTester(); server.close(); stopSearchHelper(); await closeBrowser(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

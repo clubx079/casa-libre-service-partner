@@ -211,6 +211,8 @@ export function createApp() {
       icanhazip: await ask('https://ipv4.icanhazip.com', (t) => t.trim()),
     });
   }));
+  // Where the small "add Roland to the test app" job stands (src/appleTester.js).
+  admin.get('/apple-tester', wrap(async (_req, res) => res.json(await (await import('./appleTester.js')).testerStatus())));
   admin.put('/paid-apis/:provider', paidApisPut);
 
   admin.get('/workspaces', wrap(async (_req, res) => {
