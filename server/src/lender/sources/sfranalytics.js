@@ -1,6 +1,7 @@
 // SFR Analytics (sfranalytics.com/lenders): lenders ranked by RECORDED loans to real-estate investors
 // (county mortgage recordings), per state and per metro, plus one profile page per lender.
 // Best "actively lending" source. robots.txt allows /lenders (checked by the fetcher).
+import { readPages } from './pageMemo.js';
 import * as cheerio from 'cheerio';
 import { stateFrom } from './states.js';
 
@@ -171,13 +172,11 @@ export async function* discoverSfra({ states, counties = [], fetcher, log, profi
     const sm = await fetcher.get(`${SFRA_BASE}/lenders/sitemap.xml`);
     if (sm) profileUrls = [...new Set([...profileUrls, ...parseSfraSitemap(sm.html).profiles])];
   }
-  let n = 0;
-  for (const purl of profileUrls) {
-    if (n++ >= maxProfiles) break;
-    const p = await fetcher.get(purl);
-    if (!p) continue;
-    const prof = parseSfraProfile(p.html, purl);
-    if (!prof.name) continue;
+  const urls = profileUrls.slice(0, maxProfiles);
+  const read = await readPages({ urls, name: SOURCE, fetcher, parse: (html, u) => { const x = parseSfraProfile(html, u); return x.name ? x : null; }, ttlDays: 14, maxAgeDays: 30, log, label: 'profiles' });
+  for (const [i, prof] of read.entries()) {
+    const purl = urls[i];
+    if (!prof) continue;
     const listed = seenProfiles.has(purl);
     if (!listed && !prof.topStates.some((s) => wanted.has(s))) continue;
     const detail = [
