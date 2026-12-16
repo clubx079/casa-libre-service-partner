@@ -8,6 +8,7 @@ import * as cheerio from 'cheerio';
 import { stateFrom } from './states.js';
 import { productsFromText } from './products.js';
 import { parseSitemap } from './directoryUtil.js';
+import { readPages } from './pageMemo.js';
 import { parsePllProfile, PLL_BASE } from './privatelenderlink.js';
 
 export const PLL_TX_SITEMAP = `${PLL_BASE}/transaction-sitemap.xml`;
@@ -73,10 +74,8 @@ export function loadPllDeals({ fetcher, log, sinceMonths = 24, now = new Date(),
     const pages = parseSitemap(sm.html).filter((x) => /\/transaction\/\d+\/?$/.test(x.url) && (!x.lastmod || x.lastmod.slice(0, 10) >= since)).slice(0, maxPages);
     const deals = [];
     let older = 0; let failed = 0;
-    for (const p of pages) {
-      // Funded deals never change once posted: keep them a long time.
-      const page = await fetcher.get(p.url, { ttlDays: 120, cacheOnly });
-      const d = page ? parsePllTransaction(page.html, p.url) : null;
+    // Funded deals never change once posted: keep them a long time.
+    for (const d of await readPages({ urls: pages.map((p) => p.url), name: 'pll_deals', fetcher, parse: parsePllTransaction, ttlDays: 120, maxAgeDays: 3650, cacheOnly, log, label: 'deal pages' })) {
       if (!d) { failed++; continue; }
       if (!d.date || d.date < since) { older++; continue; }
       deals.push(d);

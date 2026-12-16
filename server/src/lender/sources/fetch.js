@@ -155,7 +155,8 @@ export function createFetcher({ namespace = 'lender-src', minIntervalMs = 1500, 
     return { url: res.url, html: res.html, status: res.status, fromCache: false };
   }
 
-  return { get, stats, userAgent: UA };
+  // keepPages: the directory loaders also keep what they read in the database (pageMemo.js).
+  return { get, stats, userAgent: UA, keepPages: true };
 }
 
 // ---------- JSON cache (LLM answers, website resolution) ----------

@@ -60,7 +60,7 @@ export default function Lenders({ api, canEdit = true }) {
                           {j.options?.enrich ? `re-enrich ${j.options.enrich.grades.join('/')}${j.options.enrich.runs ? ` from ${j.options.enrich.runs}` : ''}` : j.options?.onlyGold ? 'gold set' : (j.options?.states || []).join(', ')} · limit {num(j.options?.limit)}{j.options?.from ? ` · from ${j.options.from}` : ''}{s.elapsedMs ? ` · ${duration(s.elapsedMs)}` : ''}
                         </div>
                       </td>
-                      <td className="px-4 py-3"><JobStatus status={j.status} />{s.stage && j.status === 'running' && <span className="ml-2 text-[11px] text-muted">{s.stage}</span>}</td>
+                      <td className="px-4 py-3"><JobStatus status={j.status} />{s.stage && j.status === 'running' && <div className="mt-1 text-[11px] text-muted">{s.doing || s.stage}</div>}</td>
                       <td className="px-4 py-3 text-right font-mono text-xs">{num(s.kept)} <span className="text-muted">({num(s.blocked)} blocked)</span></td>
                       <td className="px-4 py-3 text-right font-mono text-xs">{num(s.gradeA)} / {num(s.gradeB)} / {num(s.gradeC)}</td>
                       <td className="px-4 py-3 text-right font-mono text-xs">{num(s.withDecisionMaker)}</td>

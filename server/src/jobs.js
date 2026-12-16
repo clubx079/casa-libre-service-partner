@@ -13,6 +13,7 @@ import { runBusinessEngine, mergeReenriched, slimLead } from './business/engine.
 import { placeOutsideCountry, majorityCountry } from './business/country.js';
 import { rootDomain } from './extract.js';
 import * as enrichModule from './lender/enrich.js';
+import { progressText, directoryProgress, watchRun } from './lender/progress.js';
 
 // One business lead through the engine (website, owner, contacts): the lender engine's per-lead budget.
 const ENRICH_TIMEOUT_MS = Number(process.env.BUSINESS_TIMEOUT_MS) || 180000;
@@ -423,7 +424,10 @@ async function runLenderJob(job) {
     const entry = { t: new Date().toISOString(), msg: String(msg).slice(0, 500) };
     l.logs.push(entry); if (l.logs.length > 300) l.logs.shift();
     emit({ type: 'log', ...entry });
+    if (!/^memory: /.test(entry.msg)) onLife(entry.msg);
   };
+  let onLife = () => {}; // set once the run goes: every log line is a sign of life
+  let watch = null; let over = false;
   if (l.cancelled) return;
   await jobsRepo.update(job.id, { status: 'running', stats: lenderStats(null, 'starting', t0) });
   emit({ type: 'status', status: 'running' });
@@ -488,7 +492,22 @@ async function runLenderJob(job) {
       if (++tick % 5 === 0) log(`memory: ${lastStats.rssMb} MB`);
     }, 60000);
     memTimer.unref?.();
-    const state = await runLenderPipeline({
+    // Live progress for the page: the stage and "12 of 40" are written while a stage runs (at most every 10 s), not
+    // only when it ends, and a run in which nothing happens for a long time is ended instead of hanging for ever.
+    let lastWrite = 0; let seen = null;
+    const show = (stage, text, st = seen, force = false) => {
+      if (over) return;
+      seen = st;
+      const changed = stage !== current; current = stage;
+      lastStats = { ...lenderStats(st, stage, t0), doing: text };
+      if (!changed && !force && Date.now() - lastWrite < 10000) return; // the minute timer writes what is skipped here
+      lastWrite = Date.now();
+      jobsRepo.update(job.id, { stats: lastStats }).catch(() => {});
+      emit({ type: 'stats', stats: lastStats });
+    };
+    watch = watchRun({ stage: () => current || 'starting' });
+    onLife = (msg) => { watch.touch(); const t = current === 'discover' && directoryProgress(msg); if (t) show('discover', t); };
+    const pipeline = runLenderPipeline({
       name: o.name, runDir: job.runDir, states: o.states, counties: o.counties, limit: o.limit, from: o.from || null,
       seedLenders, excludeIds, candidates: picked.length ? picked.map((p) => p.lender) : null,
       enrich: Boolean(o.enrich), baseline,
@@ -501,14 +520,13 @@ async function runLenderJob(job) {
           const taken = picked; picked = [];
           disc.markCandidatesPicked(taken, job.id).catch((e) => log(`grok discovery: candidates not marked: ${e.message}`));
         }
-        current = stage;
-        const stats = lenderStats(st, stage, t0);
-        lastStats = stats;
-        jobsRepo.update(job.id, { stats }).catch(() => {});
-        emit({ type: 'stats', stats });
+        show(stage, progressText(stage), st, true);
       },
-      onLender: () => {},
+      onProgress: (stage, done, total, st) => { watch.touch(); show(stage, progressText(stage, done, total), st, done === 0); },
+      onLender: () => watch.touch(),
     });
+    const state = await Promise.race([pipeline, watch.stalled]);
+    watch.clear(); over = true;
     if (db.configured) {
       // Three tries: a short database hiccup must not lose a finished run. A scheduled round that can't save fails,
       // so the schedule stops instead of researching leads nobody will see.
@@ -526,11 +544,14 @@ async function runLenderJob(job) {
     emit({ type: 'stats', stats });
     emit({ type: 'status', status });
   } catch (e) {
+    over = true;
+    if (e.stalled) l.cancelled = true; // whatever is still hanging stops at its next step
     await jobsRepo.update(job.id, { status: 'failed', error: e.message, finishedAt: new Date().toISOString() });
     log(`Lender run failed: ${e.message}`);
     emit({ type: 'status', status: 'failed', error: e.message });
   } finally {
     if (memTimer) clearInterval(memTimer);
+    watch?.clear();
     setTimeout(() => { if (live.get(job.id) === l) live.delete(job.id); }, 10 * 60 * 1000).unref?.();
   }
 }

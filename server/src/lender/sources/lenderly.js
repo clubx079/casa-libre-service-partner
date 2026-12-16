@@ -3,6 +3,7 @@
 // the key states served and, in the disclosures text, where the company is headquartered.
 // robots.txt allows everything. Small list: read whole (cached 30 days), filtered by HQ / served state.
 import * as cheerio from 'cheerio';
+import { readPages } from './pageMemo.js';
 import { stateFrom } from './states.js';
 import { productsFromText } from './products.js';
 import { parseSitemap, cleanWebsite } from './directoryUtil.js';
@@ -77,13 +78,9 @@ export function loadLenderlyIndex({ fetcher, log, cacheOnly = false } = {}) {
     const sm = await fetcher.get(LENDERLY_SITEMAP, { ttlDays: 7, cacheOnly });
     if (!sm) { log?.('lenderly: lender sitemap unavailable'); return { profiles: [], listed: 0, failed: 0, unavailable: true }; }
     const urls = parseSitemap(sm.html).map((x) => x.url).filter(isLenderlyProfileUrl);
-    const profiles = [];
-    let failed = 0;
-    for (const u of urls) {
-      const page = await fetcher.get(u, { ttlDays: PROFILE_TTL_DAYS, cacheOnly });
-      const p = page ? parseLenderlyProfile(page.html, u) : null;
-      if (p) profiles.push(p); else failed++;
-    }
+    const read = await readPages({ urls, name: 'lenderly', fetcher, parse: parseLenderlyProfile, ttlDays: PROFILE_TTL_DAYS, cacheOnly, log, label: 'profiles' });
+    const profiles = read.filter(Boolean);
+    const failed = read.length - profiles.length;
     log?.(`lenderly: ${profiles.length} profiles read of ${urls.length} listed${cacheOnly ? ' (cache only)' : ''}`);
     return { profiles, listed: urls.length, failed };
   })();

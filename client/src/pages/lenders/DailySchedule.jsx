@@ -318,7 +318,8 @@ function Progress({ day }) {
   return (
     <div className="rounded-input border border-line bg-bone px-4 py-3">
       <div className="h-2 overflow-hidden rounded-pill bg-card"><div className="h-full rounded-pill bg-ok" style={{ width: `${pct}%` }} /></div>
-      {r && <p className="mt-2 text-[12px] text-body">Round {r.n}{r.try > 1 ? ` (try ${r.try} after a server restart)` : ''}: up to {r.limit} new lenders in {roundPlace(r)}. Leads are counted when the round ends.</p>}
+      {r && <p className="mt-2 text-[12px] text-body">Round {r.n}{r.try > 1 ? ` (try ${r.try} after the last one broke off)` : ''}: up to {r.limit} new lenders in {roundPlace(r)}. Leads are saved and counted when the round ends.</p>}
+      {day.now?.doing && <p className="mt-1 text-[12px] text-ink">Right now: {day.now.doing}{day.now.found ? ` (${num(day.now.found)} new lenders found in this round)` : ''}</p>}
     </div>
   )
 }

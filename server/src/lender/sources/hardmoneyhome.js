@@ -8,6 +8,7 @@ import * as cheerio from 'cheerio';
 import { stateFrom } from './states.js';
 import { productsFromText } from './products.js';
 import { parseSitemap, cleanWebsite, hqFrom } from './directoryUtil.js';
+import { readPages } from './pageMemo.js';
 
 export const HMH_BASE = 'https://www.hardmoneyhome.com';
 export const HMH_SITEMAP = `${HMH_BASE}/sitemaps/sitemap-lenders.xml`;
@@ -65,14 +66,9 @@ export function loadHmhIndex({ fetcher, log, maxProfiles = 1500, cacheOnly = fal
     const sm = await fetcher.get(HMH_SITEMAP, { ttlDays: 7, cacheOnly });
     if (!sm) { log?.('hardmoneyhome: lender sitemap unavailable'); return { profiles: [], listed: 0, failed: 0, unavailable: true, sitemapUrl: HMH_SITEMAP }; }
     const urls = parseSitemap(sm.html).map((x) => x.url).filter(isHmhProfileUrl);
-    const profiles = [];
-    let failed = 0;
-    for (const u of urls.slice(0, maxProfiles)) {
-      const page = await fetcher.get(u, { ttlDays: PROFILE_TTL_DAYS, cacheOnly });
-      const p = page ? parseHmhProfile(page.html, u) : null;
-      if (p) profiles.push(p); else failed++;
-      if (!cacheOnly && profiles.length % 200 === 0 && profiles.length) log?.(`hardmoneyhome: ${profiles.length}/${urls.length} profiles read`);
-    }
+    const read = await readPages({ urls: urls.slice(0, maxProfiles), name: 'hardmoneyhome', fetcher, parse: parseHmhProfile, ttlDays: PROFILE_TTL_DAYS, cacheOnly, log, label: 'profiles' });
+    const profiles = read.filter(Boolean);
+    const failed = read.length - profiles.length;
     log?.(`hardmoneyhome: ${profiles.length} profiles read of ${urls.length} listed${failed ? `, ${failed} not loaded` : ''}${cacheOnly ? ' (cache only)' : ''}`);
     return { profiles, listed: urls.length, failed, sitemapUrl: HMH_SITEMAP };
   })();

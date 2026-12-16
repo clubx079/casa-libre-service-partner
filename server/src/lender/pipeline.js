@@ -75,6 +75,7 @@ function newState({ name, runDir, opts }) {
  *  spendCap: { usd, checks } this run may spend on paid APIs (daily schedule); on top of the Paid APIs page limits
  *  enrichAll: every kept lead gets the full research (people, contacts, paid data), not only the well-fitting ones
  *  modules: stage function overrides (tests); log(msg); onLender(lender, stage); onStage(stage, stats, state)
+ *  onProgress(stage, done, total, state): when a stage starts and after every lender of it
  * Returns the final state.
  */
 export async function runLenderPipeline(opts = {}) {
@@ -88,7 +89,7 @@ async function runPipeline(opts, spendHolder) {
   const {
     name, states = [], counties = [], limit = 60, stages = null, from = null, seedLenders = null, candidates = null,
     timeBudgetMs = null, signal = null, isCancelled = () => false, stageOpts = {}, grok = {},
-    modules = {}, log = () => {}, onLender = () => {}, onStage = () => {}, excludeIds = null,
+    modules = {}, log = () => {}, onLender = () => {}, onStage = () => {}, onProgress = () => {}, excludeIds = null,
     enrich = false, baseline = null,
   } = opts;
   if (!name) throw new Error('run name required');
@@ -137,6 +138,8 @@ async function runPipeline(opts, spendHolder) {
     stats.in = pool.length;
     const todo = pool.filter((l) => forced.has(stage) || !l.stages?.[stamp]);
     stats.skipped = pool.length - todo.length;
+    let visited = 0;
+    onProgress(stage, 0, todo.length, state);
     const limitFn = pLimit(conc(stage));
     let sinceSave = 0; let lastSave = Date.now();
     let interrupted = false;
@@ -157,6 +160,8 @@ async function runPipeline(opts, spendHolder) {
         l.stages = { ...(l.stages || {}), [stamp]: new Date().toISOString() };
         log(`${stage} failed for ${l.company || l.id}: ${String(e?.message || e).split('\n')[0]}`);
       }
+      visited += 1;
+      onProgress(stage, visited, todo.length, state);
       sinceSave += 1;
       if (sinceSave >= 5 || Date.now() - lastSave > 15000) { sinceSave = 0; lastSave = Date.now(); save(); }
     })));
@@ -173,6 +178,7 @@ async function runPipeline(opts, spendHolder) {
       const started = Date.now();
       let result = { stats: { in: state.lenders.length, ran: 0, errors: 0, skipped: 0, ms: 0 }, complete: true };
       log(`Stage ${stage} started`);
+      onProgress(stage, null, null, state);
 
       if (stage === 'discover') {
         if (seedLenders?.length) {

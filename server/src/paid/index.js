@@ -119,7 +119,7 @@ export function cleanSettings(provider, input = {}) {
 export async function getPaidSettings({ fresh = false } = {}) {
   if (!fresh && st.settings && Date.now() - st.settingsAt < 60000) return st.settings;
   const out = structuredClone(DEFAULT_SETTINGS);
-  const r = await db('paid_api_settings?select=provider,settings,updated_by,updated_at');
+  const r = await db(`paid_api_settings?select=provider,settings,updated_by,updated_at&provider=in.(${Object.keys(DEFAULT_SETTINGS).join(',')})`);
   if (Array.isArray(r.data)) {
     for (const row of r.data) if (out[row.provider]) out[row.provider] = { ...out[row.provider], ...(row.settings || {}), updatedBy: row.updated_by, updatedAt: row.updated_at };
   } else if (st.settings) return st.settings; // DB hiccup: keep what we had

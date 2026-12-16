@@ -173,10 +173,10 @@ async function step(ws, deps = {}) {
     await settleRound(ws, s, day, last, job, deps);
     await saveDay(ws, day);
     if (day.stopRequested) return finish('stopped', 'Stopped by a user.');
-    if (job.status === 'interrupted' && last.try < MAX_TRIES) {
+    if ((job.status === 'interrupted' || /^stalled/.test(job.error || '')) && last.try < MAX_TRIES) {
       const why = stopReason(day, s, { now });
       if (why) return finish(why.status, why.reason);
-      // The server restarted: same round again. Its files are reused when they survived; paid answers always are.
+      // The server restarted, or the run got stuck: same round again. Its files are reused when they survived; paid answers always are.
       await startRound(ws, s, day, { n: last.n, try: last.try + 1, source: last.source, states: last.states, cities: last.cities, limit: last.limit, startedAt: now.toISOString() }, deps);
       return 'round retried';
     }
@@ -230,5 +230,10 @@ export async function scheduleView(ws, now = new Date()) {
   const [schedule, days] = await Promise.all([getSchedule(ws), getDays(ws)]);
   const today = zoned(now, schedule.timezone).day;
   const { armedAt: _a, ...out } = schedule;
-  return { schedule: out, today, next: nextStart(schedule, now, doneToday(days, today)), running: activeDay(days), days, scheduler: { on: Boolean(st.timer), lastTick: st.lastTick, lastError: st.lastError } };
+  const running = activeDay(days);
+  // What the round that is going does right now ("Finding owners: 12 of 40").
+  const round = running?.rounds[running.rounds.length - 1];
+  const stats = round?.status === 'running' ? (await jobsRepo.get(ws, round.jobId).catch(() => null))?.stats : null;
+  if (stats) running.now = { doing: stats.doing || null, found: stats.found ?? null };
+  return { schedule: out, today, next: nextStart(schedule, now, doneToday(days, today)), running, days, scheduler: { on: Boolean(st.timer), lastTick: st.lastTick, lastError: st.lastError } };
 }
