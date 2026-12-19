@@ -27,11 +27,18 @@ export class InstantlyError extends Error {
 
 export function instantlyClient(apiKey, fetchImpl = globalThis.fetch) {
   async function call(method, path, body) {
-    const res = await fetchImpl(`${BASE}${path}`, {
-      method,
-      headers: { authorization: `Bearer ${apiKey}`, ...(body ? { 'content-type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    let res;
+    try {
+      res = await fetchImpl(`${BASE}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${apiKey}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(path.startsWith('/emails') ? 25000 : 45000),
+      });
+    } catch (e) {
+      if (e?.name === 'TimeoutError' || e?.name === 'AbortError') throw new InstantlyError('Instantly did not answer in time (its mail API can be slow). Try again in a minute.', 504);
+      throw e;
+    }
     const text = await res.text();
     let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
     if (!res.ok) {
@@ -126,7 +133,7 @@ export function instantlyRouter({ fetchImpl } = {}) {
     next();
   });
 
-  const fail = (res, e) => res.status(e instanceof InstantlyError ? 502 : 500).json({ error: e.message, instantlyStatus: e.status || null });
+  const fail = (res, e) => res.status(e?.code === 'local_safe' ? 403 : e instanceof InstantlyError ? 502 : 500).json({ error: e.message, code: e?.code || undefined, instantlyStatus: e instanceof InstantlyError ? e.status || null : null });
   const accountsFor = (req, force) => cached(req.cacheKey + 'accounts', TTL.accounts, () => loadAccounts(req.instantly), force);
   const changed = (req) => { for (const k of cache.keys()) if (k.startsWith(req.cacheKey) && !k.endsWith('vitals')) cache.delete(k); };
   const known = async (req, emails) => {
@@ -275,4 +282,25 @@ export function instantlyRouter({ fetchImpl } = {}) {
   }
 
   return r;
+}
+
+// ---------- shared with the Connected-apps API (src/connect) ----------
+
+/** Instantly for one workspace: { configured: true, api, cacheKey } or { configured: false, reason }. */
+export function instantlyFor(workspaceUuid, fetchImpl = globalThis.fetch) {
+  const key = process.env.INSTANTLY_API_KEY || '';
+  const only = (process.env.INSTANTLY_WORKSPACE_UUID || '').trim();
+  if (!key) return { configured: false, reason: 'INSTANTLY_API_KEY is not set on the server.' };
+  if (only && only !== workspaceUuid) return { configured: false, reason: 'Instantly is connected to another workspace.' };
+  return { configured: true, api: instantlyClient(key, fetchImpl), cacheKey: `${key.slice(-6)}:` };
+}
+/** Accounts + warm-up analytics (same 60 s cache as the Email pages). */
+export const instantlyAccounts = (ctx, force = false) => cached(ctx.cacheKey + 'accounts', TTL.accounts, () => loadAccounts(ctx.api), force);
+/** Forget cached reads after a change. */
+export const instantlyChanged = (ctx) => { for (const k of cache.keys()) if (k.startsWith(ctx.cacheKey) && !k.endsWith('vitals')) cache.delete(k); };
+/** Instantly's DNS check (15 min cache), or null when not checked yet and `ifCached`. */
+export async function instantlyVitals(ctx, { force = false, ifCached = false } = {}) {
+  if (ifCached && !force) return cache.get(ctx.cacheKey + 'vitals')?.value || null;
+  const { accounts } = await instantlyAccounts(ctx);
+  return cached(ctx.cacheKey + 'vitals', TTL.vitals, async () => ({ checkedAt: new Date().toISOString(), domains: shapeVitals(await ctx.api.vitals(accounts.map((a) => a.email))) }), force);
 }

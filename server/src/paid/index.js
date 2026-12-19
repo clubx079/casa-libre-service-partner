@@ -8,6 +8,7 @@
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { cacheGet as diskGet, cacheSet as diskSet } from '../lender/people/cache.js';
+import { assertNotLocalSafe, localSafe } from '../localSafe.js';
 
 export const PROVIDERS = {
   claude: { label: 'Claude (Anthropic)', unit: 'usd', what: 'Reads unclear lender sites and team pages; writes the "why they fit" sentence.' },
@@ -128,6 +129,7 @@ export async function getPaidSettings({ fresh = false } = {}) {
 }
 
 export async function savePaidSettings(provider, input, by = null) {
+  assertNotLocalSafe('changing paid API budgets (the live server uses these settings)');
   const { value, errors } = cleanSettings(provider, input);
   if (errors.length) { const e = new Error(errors.join(' ')); e.status = 400; throw e; }
   if (!paidDbConfigured()) { const e = new Error('No database: limits can\'t be saved (LEADFINDER_DB_URL).'); e.status = 400; throw e; }
@@ -164,6 +166,7 @@ const amount = (provider, u) => (PROVIDERS[provider].unit === 'checks' ? u.calls
  * Returns { ok, reason }. A refusal is counted as "skipped" for the page.
  */
 export async function allowSpend(provider, estimate = ESTIMATE[provider]) {
+  if (localSafe()) return { ok: false, reason: 'paid APIs are blocked on this local copy (LOCAL_SAFE=1)' };
   const s = (await getPaidSettings())[provider];
   if (!s) return { ok: true };
   if (!s.enabled) return refuse(provider, `${PROVIDERS[provider].label} is turned off on the Paid APIs page`);

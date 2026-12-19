@@ -15,6 +15,7 @@ import {
   SCHEDULE_DEFAULTS, cleanSchedule, dueToday, nextStart, isGoodLead, missingPoints, nextSource, advanceCursor, roundLimit,
   stopReason, dayTotals, spendOf, engineSwitches, goodRule, MAX_TRIES, NOT_GOOD, zoned,
 } from './rules.js';
+import { assertNotLocalSafe, localSafe } from '../../localSafe.js';
 
 const KEEP_DAYS = 60;
 const ROUND_MINUTES = 180; // safety stop of one round (a round of 40 takes about 45 minutes, the first after a deploy longer)
@@ -29,6 +30,7 @@ export async function getSchedule(ws) {
 }
 
 export async function saveSchedule(ws, input, by = null, now = new Date()) {
+  assertNotLocalSafe('changing the daily lead schedule (the live server uses these settings)');
   const { saved: _s, updatedAt: _u, updatedBy: _b, armedAt, ...current } = await getSchedule(ws);
   const { value, errors } = cleanSchedule(input, current);
   if (errors.length) { const e = new Error(errors.join(' ')); e.status = 400; throw e; }
@@ -59,6 +61,7 @@ const fail = (message, status) => { const e = new Error(message); e.status = sta
 
 /** "Run now": start a day by hand (also when the schedule is off). */
 export async function runNow(ws, by = null, deps = {}) {
+  assertNotLocalSafe('starting the daily lead schedule');
   const now = deps.now || new Date();
   const days = await getDays(ws);
   if (activeDay(days)) throw fail('Today\'s run is already going.', 409);
@@ -71,6 +74,7 @@ export async function runNow(ws, by = null, deps = {}) {
 
 /** Stop the day that is running (its current round stops too; leads researched so far are kept). */
 export async function stopNow(ws, by = null, deps = {}) {
+  assertNotLocalSafe('stopping the live daily lead schedule');
   const day = activeDay(await getDays(ws));
   if (!day) throw fail('Nothing is running.', 409);
   day.stopRequested = by || 'user';
@@ -204,7 +208,7 @@ export function tickWorkspace(ws, deps = {}) {
 let ticking = false;
 /** One step for every workspace. Never throws; one workspace's problem doesn't stop the others. */
 export async function tick(deps = {}) {
-  if (ticking) return;
+  if (ticking || localSafe()) return;
   ticking = true;
   try {
     for (const w of await col('workspaces').find({}).toArray()) {
@@ -218,7 +222,7 @@ export async function tick(deps = {}) {
 }
 
 export function startScheduler({ everyMs = 30000 } = {}) {
-  if (st.timer || process.env.LEAD_SCHEDULER === 'off') return false;
+  if (st.timer || process.env.LEAD_SCHEDULER === 'off' || localSafe()) return false;
   st.timer = setInterval(() => { tick(); }, everyMs);
   setTimeout(() => { tick(); }, 5000).unref?.();
   return true;

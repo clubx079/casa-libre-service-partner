@@ -15,6 +15,7 @@ import { placeOutsideCountry, majorityCountry } from './business/country.js';
 import { rootDomain } from './extract.js';
 import * as enrichModule from './lender/enrich.js';
 import { progressText, directoryProgress, watchRun } from './lender/progress.js';
+import { assertNotLocalSafe, localSafe, LocalSafeError } from './localSafe.js';
 
 // One business lead through the engine (website, owner, contacts): the lender engine's per-lead budget.
 const ENRICH_TIMEOUT_MS = Number(process.env.BUSINESS_TIMEOUT_MS) || 180000;
@@ -91,6 +92,7 @@ function engineOptions(o = {}) {
 }
 
 export async function createJob({ workspaceUuid, createdBy, category, location, target, options }) {
+  assertNotLocalSafe('starting a search');
   const job = {
     id: crypto.randomUUID(),
     workspaceUuid,
@@ -372,6 +374,7 @@ export function scheduledEngine(sc) {
 }
 
 export async function createLenderJob({ workspaceUuid, createdBy, input, id = null, folder: fixedFolder = null }) {
+  assertNotLocalSafe('starting a lender run');
   const { runDirFor, runsDir } = await import('./lender/export.js');
   // One folder per workspace, so two workspaces can use the same run name on the same day.
   // Re-enrich runs get a time suffix: each one starts from the DB's current records (never resumes an old folder).
@@ -580,6 +583,7 @@ export function withReenrichState(job) {
  * Queue a re-enrich of one search. Returns { job } or { error, status }.
  */
 export async function createReenrichJob({ workspaceUuid, jobId, createdBy }) {
+  if (localSafe()) return { error: new LocalSafeError('re-enriching a search').message, status: 403 };
   const job = await jobsRepo.get(workspaceUuid, jobId);
   if (!job) return { error: 'Search not found', status: 404 };
   if (job.type === 'lender' || job.type === 'grok_discovery') return { error: 'Only business searches can be re-enriched here.', status: 400 };

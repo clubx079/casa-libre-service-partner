@@ -14,6 +14,7 @@ import { llmState } from './enrich/people.js';
 import { freeSearchAvailable } from './searchHelper.js';
 import { toCsv } from './csv.js';
 import { instantlyRouter } from './instantly/routes.js';
+import { connectApiRouter, connectOwnerRouter, trackingRouter } from './connect/routes.js';
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const caps = () => capabilities({ llmDisabledReason: llmState.disabledReason, freeSearch: freeSearchAvailable() });
@@ -657,8 +658,14 @@ export function createApp() {
 
   // Email Campaigns Tool: inbox warm-up and health from Instantly (warm-up only; see src/instantly/routes.js)
   ws.use('/email/instantly', instantlyRouter());
+  // Connected apps (API keys, audit log, sending logins + master switch): src/connect/routes.js
+  ws.use('/connect', connectOwnerRouter());
 
   app.use('/api/workspaces/:uuid', ws);
+
+  // Connected-apps API v1 for other apps (Casa-Libre admin, AiroLend): Bearer API key, scoped (src/connect).
+  app.use('/api/connect/v1', connectApiRouter());
+  app.use('/api/connect/t', trackingRouter());
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -671,6 +678,7 @@ export function createApp() {
 
   // eslint-disable-next-line no-unused-vars
   app.use((err, _req, res, _next) => {
+    if (err?.code === 'local_safe') return res.status(403).json({ error: err.message, code: 'local_safe' });
     console.error(err);
     res.status(500).json({ error: 'Something went wrong on the server. Check the server log.' });
   });

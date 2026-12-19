@@ -4,6 +4,8 @@ const UNIQUE = {
   app_search_leads: [['seq']], app_usage: [['workspace_uuid', 'day']],
   lender_leads: [['workspace_uuid', 'id']], lender_lead_runs: [['workspace_uuid', 'name']], lender_rep_batches: [['workspace_uuid', 'id']],
   paid_api_settings: [['provider']], paid_api_usage: [['provider', 'day']], paid_api_cache: [['provider', 'key']],
+  // sql/011 (Connected apps + sending); leave them out with createFakePostgrest(host, { without: [...] })
+  connect_campaigns: [['id']], connect_recipients: [['id'], ['campaign_id', 'email']], connect_send_log: [['id']], connect_audit_log: [['id']],
 };
 
 // Columns of each table (sql/001-004): writes with any other column fail like PostgREST does (PGRST204).
@@ -59,7 +61,7 @@ function project(row, select) {
   return out;
 }
 
-export function createFakePostgrest(host = 'db.example.test') {
+export function createFakePostgrest(host = 'db.example.test', { without = [] } = {}) {
   const tables = {};
   const t = (name) => (tables[name] ||= []);
   const reply = (status, body, headers = {}) => ({ ok: status < 400, status, headers: { get: (k) => headers[k.toLowerCase()] ?? null }, text: async () => (body === undefined ? '' : JSON.stringify(body)) });
@@ -91,13 +93,15 @@ export function createFakePostgrest(host = 'db.example.test') {
       return reply(204, undefined);
     }
     const name = path;
-    if (!(name in UNIQUE)) return reply(404, { code: 'PGRST205', message: `relation "${name}" does not exist` });
+    if (!(name in UNIQUE) || without.includes(name)) return reply(404, { code: 'PGRST205', message: `relation "${name}" does not exist` });
     const cols = COLUMNS[name]?.split(' ');
     const badCol = cols && body && (Array.isArray(body) ? body : [body]).flatMap(Object.keys).find((k) => !cols.includes(k));
     if (badCol) return reply(400, { code: 'PGRST204', message: `Could not find the '${badCol}' column of '${name}' in the schema cache` });
     const params = [...u.searchParams.entries()];
     const filters = params.filter(([k]) => !['select', 'order', 'limit', 'offset', 'on_conflict'].includes(k));
-    let rows = t(name).filter((r) => filters.every(([c, e]) => match(r, c, e)));
+    // or=(col.op.val,col.op.val): any of them
+    const one = (r, [c, e]) => (c === 'or' ? parseList(e.slice(1, -1)).some((part) => { const i = part.indexOf('.'); return match(r, part.slice(0, i), part.slice(i + 1)); }) : match(r, c, e));
+    let rows = t(name).filter((r) => filters.every((f) => one(r, f)));
 
     if (method === 'GET') {
       const order = u.searchParams.get('order');

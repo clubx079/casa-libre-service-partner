@@ -20,6 +20,7 @@ import { bigLenderMatch, bankOrCreditUnionByName, nonLenderByName, applyBlocklis
 import { trace, TOOLS } from './trace.js';
 import { mergeGrokActivity } from './grokActivity.js';
 import { knownMatch } from './known.js';
+import { assertNotLocalSafe } from '../localSafe.js';
 
 export const DISCOVERY_TYPE = 'grok_discovery';
 export const DISCOVERY_BOT_NAME = 'Lender finder';
@@ -430,6 +431,7 @@ async function knownForStates(workspaceUuid, states, db) {
  * routine and a public URL are configured, else manual) | 'manual' | 'webhook'. Returns the run (with its prompt).
  */
 export async function startGrokDiscovery({ workspaceUuid, createdBy = null, input = {}, mode = 'auto', fromJobId = null, env = process.env, fetchImpl = fetch, leadDbImpl = null, log = () => {} } = {}) {
+  assertNotLocalSafe('starting a Grok discovery run');
   const { error, value } = discoveryInput({ ...input, mode: input.mode || mode });
   if (error) throw Object.assign(new Error(error), { status: 400 });
   const { col } = await dbApi();

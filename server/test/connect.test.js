@@ -1,0 +1,472 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import request from 'supertest';
+import { createFakePostgrest } from './helpers/fakePostgrest.js';
+import { config } from '../src/config.js';
+import { connect } from '../src/db.js';
+import { createApp, seedAdmin } from '../src/app.js';
+import { blockedRequest, assertNotLocalSafe, localSafe } from '../src/localSafe.js';
+import { cleanKeyInput, inboxAllowed, domainAllowed, listAllowed, rateCheck, _resetKeys } from '../src/connect/keys.js';
+import { paidRaiseProblem, scheduleRaiseProblem } from '../src/connect/guards.js';
+import { judge, setDnsResolver } from '../src/connect/dns.js';
+import { eligibility, todayLimit, inWindow, onDnc, cleanInbox, cleanSafety, INBOX_DEFAULTS, SAFETY_DEFAULTS, setMaster, saveCreds, saveSending } from '../src/connect/sending/settings.js';
+import { renderEmail } from '../src/connect/sending/render.js';
+import { diffSnapshots } from '../src/connect/bus.js';
+import { setConnectDb } from '../src/connect/db.js';
+import { tickWorkspace, sendingTick, _resetTick } from '../src/connect/sending/tick.js';
+import { clearInstantlyCache } from '../src/instantly/routes.js';
+import { recentAudit } from '../src/connect/audit.js';
+
+// ---------- pure parts ----------
+
+describe('LOCAL_SAFE guard', () => {
+  it('blocks paid APIs and Instantly writes, lets reads through', () => {
+    expect(blockedRequest('https://api.anthropic.com/v1/messages', 'POST')).toMatch(/paid API/);
+    expect(blockedRequest('https://api.dataforseo.com/v3/x', 'POST')).toMatch(/paid API/);
+    expect(blockedRequest('https://api.millionverifier.com/api/v3/?x=1')).toMatch(/paid API/);
+    expect(blockedRequest('https://api.instantly.ai/api/v2/accounts', 'GET')).toBeNull();
+    expect(blockedRequest('https://api.instantly.ai/api/v2/accounts/warmup-analytics', 'POST')).toBeNull();
+    expect(blockedRequest('https://api.instantly.ai/api/v2/accounts/warmup/enable', 'POST')).toMatch(/Instantly write/);
+    expect(blockedRequest('https://api.instantly.ai/api/v2/accounts/a@b.com', 'PATCH')).toMatch(/Instantly write/);
+    expect(blockedRequest('https://api.instantly.ai/api/v2/campaigns/x/activate', 'POST')).toMatch(/Instantly write/);
+    expect(blockedRequest('https://aa.db.airosofts.com/rest/v1/lender_leads')).toBeNull();
+  });
+  it('throws a local_safe error only when LOCAL_SAFE=1', () => {
+    expect(() => assertNotLocalSafe('x', {})).not.toThrow();
+    expect(() => assertNotLocalSafe('sending email', { LOCAL_SAFE: '1' })).toThrow(/LOCAL_SAFE/);
+    expect(localSafe({ LOCAL_SAFE: '1' })).toBe(true);
+  });
+  it('blocks runs, the schedule and sending at the source', async () => {
+    process.env.LOCAL_SAFE = '1';
+    try {
+      const jobs = await import('../src/jobs.js');
+      await expect(jobs.createLenderJob({ workspaceUuid: 'w', input: { name: 'x', states: [] } })).rejects.toMatchObject({ code: 'local_safe' });
+      await expect(jobs.createJob({ workspaceUuid: 'w', category: 'a', location: 'b' })).rejects.toMatchObject({ code: 'local_safe' });
+      const sched = await import('../src/lender/schedule/index.js');
+      await expect(sched.runNow('w')).rejects.toMatchObject({ code: 'local_safe' });
+      await expect(sched.saveSchedule('w', {})).rejects.toMatchObject({ code: 'local_safe' });
+      expect(sched.startScheduler()).toBe(false);
+      const paid = await import('../src/paid/index.js');
+      expect((await paid.allowSpend('dataforseo')).ok).toBe(false);
+      await expect(paid.savePaidSettings('claude', {})).rejects.toMatchObject({ code: 'local_safe' });
+      const mailer = await import('../src/mailer/index.js');
+      await expect(mailer.sendMail({ type: 'smtp' }, { to: 'a@b.com' })).rejects.toMatchObject({ code: 'local_safe' });
+      expect(await sendingTick({ workspaces: async () => ['w'] })).toBe('skipped');
+    } finally { delete process.env.LOCAL_SAFE; }
+  });
+});
+
+describe('API keys: input and scopes', () => {
+  it('validates the form and limits workspaces to what the person may grant', () => {
+    const { value, errors } = cleanKeyInput({ name: 'Casa-Libre admin', consumer: 'Casa-Libre admin', scopes: { workspaces: ['w1'], domains: 'casalibreinmuebles.com, holacasalibre.com' }, permissions: { inboxes: true, send: false, rules: 1 } }, { workspaces: ['w1'] });
+    expect(errors).toEqual([]);
+    expect(value.scopes).toMatchObject({ workspaces: ['w1'], domains: ['casalibreinmuebles.com', 'holacasalibre.com'], inboxes: [], lists: ['*'] });
+    expect(value.permissions).toEqual({ read: true, inboxes: true, rules: true, campaigns: false, send: false });
+    expect(cleanKeyInput({ name: 'x', scopes: { workspaces: ['other'] } }, { workspaces: ['w1'] }).errors.join()).toMatch(/own workspace/);
+    expect(cleanKeyInput({ name: '', scopes: { workspaces: [] } }, { workspaces: [] }).errors).toHaveLength(2);
+    expect(cleanKeyInput({ name: 'x', scopes: { workspaces: ['w1'], domains: ['not a domain'] } }, { workspaces: ['w1'] }).errors.join()).toMatch(/Not a domain/);
+  });
+  it('checks inbox, domain and list scopes', () => {
+    const k = { scopes: { workspaces: ['w'], domains: ['holacasalibre.com'], inboxes: ['diego@casalibreinmuebles.com'], lists: ['run-a'] } };
+    expect(inboxAllowed(k, 'gabriela@holacasalibre.com')).toBe(true);
+    expect(inboxAllowed(k, 'DIEGO@casalibreinmuebles.com')).toBe(true);
+    expect(inboxAllowed(k, 'camila@casalibreinmuebles.com')).toBe(false);
+    expect(inboxAllowed(k, 'ryan@moreborrowers.com')).toBe(false);
+    expect(domainAllowed(k, 'casalibreinmuebles.com')).toBe(true);
+    expect(domainAllowed(k, 'moreborrowers.com')).toBe(false);
+    expect(listAllowed(k, 'run-a')).toBe(true);
+    expect(listAllowed(k, 'run-b')).toBe(false);
+  });
+  it('rate-limits per key per minute', () => {
+    const k = { id: 'rl1', rateLimitPerMinute: 3 };
+    const t = 1_000_000;
+    expect([rateCheck(k, t), rateCheck(k, t + 1), rateCheck(k, t + 2)]).toEqual([0, 0, 0]);
+    expect(rateCheck(k, t + 3)).toBeGreaterThan(0);
+    expect(rateCheck(k, t + 61000)).toBe(0);
+  });
+});
+
+describe('budget guard', () => {
+  const cur = { enabled: true, dailyLimit: 3, monthlyLimit: 40 };
+  it('always allows lowering', () => {
+    expect(paidRaiseProblem(cur, { dailyLimit: 2, monthlyLimit: 30 })).toBeNull();
+    expect(paidRaiseProblem(cur, { enabled: false })).toBeNull();
+  });
+  it('refuses raising, removing a limit or turning a provider on without a ceiling', () => {
+    expect(paidRaiseProblem(cur, { dailyLimit: 4 })).toMatch(/only be raised by the owner/);
+    expect(paidRaiseProblem(cur, { monthlyLimit: null })).toMatch(/Removing/);
+    expect(paidRaiseProblem({ ...cur, enabled: false }, { enabled: true })).toMatch(/Turning/);
+  });
+  it('allows raising up to the owner ceiling only', () => {
+    expect(paidRaiseProblem(cur, { dailyLimit: 4 }, { dailyLimit: 5 })).toBeNull();
+    expect(paidRaiseProblem(cur, { dailyLimit: 6 }, { dailyLimit: 5 })).toMatch(/at most 5/);
+  });
+  it('treats the schedule spend limits as budgets too', () => {
+    expect(scheduleRaiseProblem({ maxSpendUsd: 4, maxEmailChecks: 500 }, { maxSpendUsd: 3 })).toBeNull();
+    expect(scheduleRaiseProblem({ maxSpendUsd: 4 }, { maxSpendUsd: 5 })).toMatch(/owner/);
+    expect(scheduleRaiseProblem({ maxEmailChecks: 500 }, { maxEmailChecks: 600 }, { maxEmailChecks: 600 })).toBeNull();
+  });
+});
+
+describe('DNS checks', () => {
+  it('judges SPF, DKIM, DMARC and MX', () => {
+    const good = judge({ mx: [{ priority: 1, exchange: 'smtp.google.com' }], rootTxt: ['v=spf1 include:_spf.google.com ~all'], dmarcTxt: ['v=DMARC1; p=none; rua=mailto:x@y.com'], dkim: { selector: 'google' } });
+    expect([good.mx.ok, good.spf.ok, good.dkim.ok, good.dmarc.ok]).toEqual([true, true, true, true]);
+    const bad = judge({ mx: [], rootTxt: ['v=spf1 include:spf.efwd.registrar-servers.com ~all'], dmarcTxt: [], dkim: null });
+    expect(bad.spf).toMatchObject({ ok: false, note: expect.stringMatching(/Google Workspace/) });
+    expect([bad.mx.ok, bad.dkim.ok, bad.dmarc.ok]).toEqual([false, false, false]);
+    expect(judge({ rootTxt: ['v=spf1 a ~all', 'v=spf1 mx ~all'] }).spf.note).toMatch(/More than one/);
+  });
+});
+
+describe('sending rules', () => {
+  const okDns = { checks: { spf: { ok: true }, dkim: { ok: true }, dmarc: { ok: true } } };
+  const healthy = { status: { code: 1, label: 'Active' }, warmup: { score: 100 } };
+  it('blocks an inbox until everything is in place', () => {
+    const none = eligibility({});
+    expect(none).toMatchObject({ connected: false, status: 'Not connected', canSend: false });
+    expect(none.blockers.join(' ')).toMatch(/master switch/);
+    const ok = eligibility({ creds: { type: 'smtp' }, account: healthy, dns: okDns, master: true });
+    expect(ok).toMatchObject({ connected: true, canSend: true, blockers: [] });
+    expect(eligibility({ creds: { type: 'smtp' }, account: { ...healthy, warmup: { score: 85 } }, dns: okDns, master: true }).blockers.join()).toMatch(/below 90/);
+    expect(eligibility({ creds: { type: 'smtp' }, account: healthy, dns: { checks: { ...okDns.checks, dmarc: { ok: false, note: 'No DMARC record' } } }, master: true }).blockers.join()).toMatch(/DMARC/);
+    expect(eligibility({ creds: { type: 'smtp' }, account: healthy, dns: okDns, master: true, stats: { sent7: 100, bounced7: 5 } }).blockers.join()).toMatch(/bounces/);
+  });
+  it('ramps up per day and never passes the daily maximum', () => {
+    const s = { ...INBOX_DEFAULTS, dailyMax: 20, rampStart: 5, rampStep: 5, rampMax: 30 };
+    expect(todayLimit(s, null, '2027-01-01')).toBe(5);
+    expect(todayLimit(s, '2027-01-01', '2027-01-03')).toBe(15);
+    expect(todayLimit(s, '2027-01-01', '2027-01-20')).toBe(20);
+  });
+  it('sends only on the inbox days and hours in its time zone', () => {
+    const s = { ...INBOX_DEFAULTS, timezone: 'America/New_York', days: ['mon'], hoursFrom: '09:00', hoursTo: '17:00' };
+    expect(inWindow(s, new Date('2027-01-04T15:00:00Z'))).toBe(true); // Monday 10:00 New York
+    expect(inWindow(s, new Date('2027-01-04T23:00:00Z'))).toBe(false); // 18:00
+    expect(inWindow(s, new Date('2027-01-05T15:00:00Z'))).toBe(false); // Tuesday
+  });
+  it('validates inbox and safety settings; DNS stays required', () => {
+    expect(cleanInbox({ dailyMax: 0 }).errors.join()).toMatch(/Daily maximum/);
+    expect(cleanInbox({ hoursFrom: '18:00', hoursTo: '09:00' }).errors.join()).toMatch(/before the end/);
+    expect(cleanInbox({ minGapSec: 600, maxGapSec: 300 }).errors.join()).toMatch(/minimum gap/);
+    expect(cleanSafety({ requireDns: false, minHealth: 80 }).value.requireDns).toBe(true);
+    expect(cleanSafety({ minHealth: 80 }).errors.join()).toMatch(/90 and 100/);
+    expect(SAFETY_DEFAULTS.oneCampaignPerPerson).toBe(true);
+  });
+  it('matches the do-not-contact list by address or domain', () => {
+    const list = [{ value: 'a@x.com', type: 'email' }, { value: 'blocked.com', type: 'domain' }];
+    expect(onDnc(list, 'A@x.com')).toBe(true);
+    expect(onDnc(list, 'b@blocked.com')).toBe(true);
+    expect(onDnc(list, 'b@x.com')).toBe(false);
+  });
+  it('renders merge fields and the signature, and never adds an unsubscribe line', () => {
+    const m = renderEmail({ subject: 'Hola {{first_name}}', body: 'Hi {{name}} at {{company}} in {{city}}.\n\nSee https://casa-libre.com.py' }, { name: 'Ana Perez', company: 'Inmo', city: 'Asuncion' }, { signature: 'Diego', trackOpens: true, trackClicks: true }, { base: 'https://lg.example', id: '00000000-0000-0000-0000-000000000001' });
+    expect(m.subject).toBe('Hola Ana');
+    expect(m.text).toBe('Hi Ana Perez at Inmo in Asuncion.\n\nSee https://casa-libre.com.py\n\nDiego');
+    expect(m.html).toContain('/api/connect/t/o/00000000-0000-0000-0000-000000000001.gif');
+    expect(m.html).toContain('/api/connect/t/c/');
+    expect(`${m.text} ${m.html}`).not.toMatch(/unsubscribe|opt[- ]?out|darse de baja/i);
+    expect(renderEmail({ subject: 's', body: 'b' }, {}, {}).html).not.toMatch(/<img/);
+  });
+});
+
+describe('real-time diff', () => {
+  it('turns snapshot changes into events', () => {
+    const prev = { leads: { ids: ['a'], rows: [], newest: '2026-12-19' }, schedule: { runningId: 'd1', progress: 'x' }, inboxes: { 'a@x.com': 'Active|Warming up|90' }, unread: 1 };
+    const next = { leads: { ids: ['a', 'b'], rows: [{ id: 'b', company: 'B', first_seen: '2026-12-20', run_name: 'r' }], newest: '2026-12-20' }, schedule: { runningId: null, lastStatus: 'done', lastGood: 40 }, inboxes: { 'a@x.com': 'Active|Warming up|95' }, unread: 3 };
+    const types = diffSnapshots(prev, next).map(([t]) => t);
+    expect(types).toEqual(['lead.new', 'run.finished', 'inbox.changed', 'reply.new']);
+    expect(diffSnapshots(null, next)).toEqual([]);
+  });
+});
+
+// ---------- API with a fake DB and a fake Instantly ----------
+
+const ADMIN = { email: 'admin@example.com', password: 'admin-pass-123' };
+const realFetch = globalThis.fetch;
+let app; let fake; let wsA; let wsB; let ownerA; let adminToken; let apiKey;
+const instantlyCalls = [];
+const accounts = [
+  { email: 'diego@casalibreinmuebles.com', status: 1, warmup_status: 1, provider_code: 2, stat_warmup_score: 95, warmup: { limit: 10, increment: '1', reply_rate: 0.3 } },
+  { email: 'gabriela@holacasalibre.com', status: 1, warmup_status: 1, provider_code: 2, stat_warmup_score: 100, warmup: { limit: 10, increment: '1', reply_rate: 0.3 } },
+  { email: 'ryan@moreborrowers.com', status: 1, warmup_status: 1, provider_code: 2, stat_warmup_score: 100 },
+];
+const mail = [
+  { id: 'm1', thread_id: 't1', eaccount: 'gabriela@holacasalibre.com', ue_type: 2, from_address_email: 'lead@acme.com', subject: 'Re: hi', timestamp_email: '2026-12-19T10:00:00Z', body: { text: 'yes' } },
+  { id: 'm2', thread_id: 't2', eaccount: 'ryan@moreborrowers.com', ue_type: 2, from_address_email: 'x@y.com', subject: 'Lender thing', timestamp_email: '2026-12-19T10:00:00Z', body: { text: 'no' } },
+];
+function fakeFetch(url, init = {}) {
+  const u = new URL(typeof url === 'string' ? url : url.url);
+  if (u.hostname.endsWith('app.example.test')) return fake.fetchImpl(String(url), init);
+  if (u.hostname !== 'api.instantly.ai') return realFetch(url, init);
+  const method = init.method || 'GET'; const path = u.pathname.replace('/api/v2', '');
+  instantlyCalls.push({ method, path });
+  const json = (v, status = 200) => Promise.resolve(new Response(JSON.stringify(v), { status, headers: { 'content-type': 'application/json' } }));
+  if (method === 'GET' && path === '/accounts') return json({ items: accounts, next_starting_after: null });
+  if (path === '/accounts/warmup-analytics') return json({ email_date_data: {}, aggregate_data: {} });
+  if (method === 'GET' && path === '/emails') {
+    let items = mail;
+    const ea = u.searchParams.get('eaccount');
+    if (ea) items = items.filter((e) => ea.split(',').includes(e.eaccount));
+    if (u.searchParams.get('thread_id')) items = items.filter((e) => e.thread_id === u.searchParams.get('thread_id'));
+    return json({ items, next_starting_after: null });
+  }
+  if (path === '/emails/unread/count') return json({ count: 2 });
+  if (path === '/accounts/warmup/enable' || path === '/accounts/warmup/disable') return json({ id: 'job1' });
+  if (/\/(pause|resume)$/.test(path)) return json({ ok: true });
+  return json({ message: 'not found' }, 404);
+}
+const dnsGood = { txt: async (n) => (n.startsWith('_dmarc.') ? [['v=DMARC1; p=none']] : n.includes('_domainkey') ? (n.startsWith('google.') ? [['v=DKIM1; k=rsa; p=abc']] : []) : [['v=spf1 include:_spf.google.com ~all']]), mx: async () => [{ priority: 1, exchange: 'smtp.google.com' }] };
+
+const auth = (t) => ({ authorization: `Bearer ${t}` });
+const api = (method, path, token = apiKey) => request(app)[method](`/api/connect/v1${path}`).set(auth(token));
+
+beforeAll(async () => {
+  Object.assign(config, { jwtSecret: 'test-secret', encryptionKey: 'b'.repeat(64), adminEmail: ADMIN.email, adminPassword: ADMIN.password, defaultDailyQuota: 100 });
+  fake = createFakePostgrest('app.example.test');
+  globalThis.fetch = fakeFetch;
+  process.env.INSTANTLY_API_KEY = 'inst_test';
+  process.env.LEADFINDER_DB_URL = 'https://x.app.example.test';
+  process.env.LEADFINDER_DB_SECRET_KEY = 'sk_test';
+  setDnsResolver(dnsGood);
+  _resetKeys();
+  await connect({ url: 'https://x.app.example.test', key: 'sk_test', fetchImpl: fake.fetchImpl });
+  await seedAdmin();
+  app = createApp();
+  adminToken = (await request(app).post('/api/auth/login').send({ kind: 'admin', ...ADMIN })).body.token;
+  const mk = async (name) => {
+    const w = (await request(app).post('/api/admin/workspaces').set(auth(adminToken)).send({ name })).body;
+    const login = (await request(app).post('/api/auth/login').send({ kind: 'user', ...w.credentials })).body;
+    return { uuid: w.uuid, token: login.token };
+  };
+  wsA = await mk('Airosofts'); wsB = await mk('Other');
+  ownerA = wsA.token;
+  process.env.INSTANTLY_WORKSPACE_UUID = wsA.uuid;
+  const now = new Date().toISOString();
+  fake.tables.lender_leads = [
+    { workspace_uuid: wsA.uuid, id: 'l1', company: 'Good Lender', domain: 'good.com', website: 'https://good.com', grade: 'strong', points: 40, owner_name: 'Ann', owner_email: 'ann@good.com', business_email: 'info@good.com', run_name: 'run-a', first_seen: now, updated_at: now, data: { secret: 1 } },
+    { workspace_uuid: wsA.uuid, id: 'l2', company: 'Other Lender', domain: 'other.com', grade: 'weak', points: 5, run_name: 'run-b', first_seen: '2026-12-01', updated_at: '2026-12-01T00:00:00Z' },
+    { workspace_uuid: wsB.uuid, id: 'l3', company: 'Not mine', run_name: 'run-a' },
+  ];
+  setConnectDb({ url: 'https://x.app.example.test', key: 'sk_test', fetchImpl: fake.fetchImpl });
+});
+afterAll(() => {
+  globalThis.fetch = realFetch;
+  for (const k of ['INSTANTLY_API_KEY', 'INSTANTLY_WORKSPACE_UUID', 'LEADFINDER_DB_URL', 'LEADFINDER_DB_SECRET_KEY']) delete process.env[k];
+  setDnsResolver(null); setConnectDb(null);
+});
+beforeEach(() => { clearInstantlyCache(); });
+
+describe('Connected apps: keys in Lead Gen', () => {
+  it('owner creates a key (shown once, stored hashed), members can not', async () => {
+    const body = { name: 'Casa-Libre admin', consumer: 'Casa-Libre admin', scopes: { workspaces: [wsA.uuid], domains: ['casalibreinmuebles.com', 'holacasalibre.com'] }, permissions: { inboxes: true, rules: true, campaigns: true, send: false } };
+    const res = await request(app).post(`/api/workspaces/${wsA.uuid}/connect/keys`).set(auth(ownerA)).send(body);
+    expect(res.status).toBe(201);
+    expect(res.body.token).toMatch(/^lgk_[0-9a-f]{10}_/);
+    expect(res.body.key.hash).toBeUndefined();
+    apiKey = res.body.token;
+    const stored = JSON.stringify(fake.tables.paid_api_settings || []) + JSON.stringify((await request(app).get(`/api/workspaces/${wsA.uuid}/connect/keys`).set(auth(ownerA))).body);
+    expect(stored).not.toContain(apiKey.split('_')[2]);
+    const other = await request(app).post(`/api/workspaces/${wsA.uuid}/connect/keys`).set(auth(ownerA)).send({ ...body, scopes: { workspaces: [wsB.uuid] } });
+    expect(other.status).toBe(400);
+  });
+
+  it('GET /me shows scopes and permissions; bad keys get 401', async () => {
+    const me = await api('get', '/me');
+    expect(me.status).toBe(200);
+    expect(me.body.permissions).toEqual({ read: true, inboxes: true, rules: true, campaigns: true, send: false });
+    expect(me.body.scopes.workspaces).toEqual([{ uuid: wsA.uuid, name: 'Airosofts' }]);
+    expect(me.body.scopes.domains).toEqual(['casalibreinmuebles.com', 'holacasalibre.com']);
+    expect((await api('get', '/me', 'lgk_0000000000_wrongwrongwrongwrongwrong')).status).toBe(401);
+    expect((await request(app).get('/api/connect/v1/me')).body.code).toBe('unauthorized');
+  });
+
+  it('keeps other workspaces out of scope', async () => {
+    expect((await api('get', `/workspaces/${wsB.uuid}/leads`)).body.code).toBe('out_of_scope');
+    expect((await api('get', '/workspaces')).body.workspaces.map((w) => w.uuid)).toEqual([wsA.uuid]);
+  });
+
+  it('logs every call in the audit log', async () => {
+    await api('get', '/me');
+    await new Promise((r) => setTimeout(r, 20));
+    const entries = recentAudit().filter((e) => e.path === '/api/connect/v1/me');
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.at(-1)).toMatchObject({ method: 'GET', status: 200, keyName: 'Casa-Libre admin' });
+    const page = await request(app).get(`/api/workspaces/${wsA.uuid}/connect/audit`).set(auth(ownerA));
+    expect(page.status).toBe(200);
+    expect(page.body.entries.length).toBeGreaterThan(0);
+  });
+});
+
+describe('Connected apps API v1', () => {
+  it('lists only inboxes in the key\'s domains, with sending state "Not connected"', async () => {
+    const res = await api('get', `/workspaces/${wsA.uuid}/inboxes`);
+    expect(res.status).toBe(200);
+    expect(res.body.accounts.map((a) => a.email).sort()).toEqual(['diego@casalibreinmuebles.com', 'gabriela@holacasalibre.com']);
+    expect(res.body.sending['gabriela@holacasalibre.com']).toMatchObject({ connected: false, status: 'Not connected', canSend: false });
+  });
+
+  it('pauses / changes warm-up only for scoped inboxes, never creates Instantly campaigns', async () => {
+    expect((await api('post', `/workspaces/${wsA.uuid}/inboxes/ryan@moreborrowers.com/pause`)).body.code).toBe('out_of_scope');
+    const ok = await api('post', `/workspaces/${wsA.uuid}/inboxes/warmup`).send({ emails: ['diego@casalibreinmuebles.com'], on: true });
+    expect(ok.body).toMatchObject({ ok: true, on: true });
+    expect(instantlyCalls.some((c) => /campaign/.test(c.path) && c.method !== 'GET')).toBe(false);
+  });
+
+  it('checks the domains', async () => {
+    const res = await api('get', `/workspaces/${wsA.uuid}/domains`);
+    expect(res.body.domains.map((d) => d.domain)).toEqual(['casalibreinmuebles.com', 'holacasalibre.com']);
+    expect(res.body.domains[0]).toMatchObject({ ok: true, checks: { dkim: { selector: 'google' } } });
+    expect((await api('post', `/workspaces/${wsA.uuid}/domains/moreborrowers.com/recheck`)).body.code).toBe('out_of_scope');
+  });
+
+  it('pages leads with the A/B grade and updated_since', async () => {
+    const all = await api('get', `/workspaces/${wsA.uuid}/leads?limit=1`);
+    expect(all.body).toMatchObject({ configured: true, total: 2, limit: 1, next: 1 });
+    expect(all.body.leads[0].data).toBeUndefined();
+    const fresh = await api('get', `/workspaces/${wsA.uuid}/leads?updated_since=2026-12-10T00:00:00Z&refresh=1`);
+    expect(fresh.body.leads.map((l) => l.id)).toEqual(['l1']);
+    expect((await api('get', `/workspaces/${wsA.uuid}/leads/l3`)).status).toBe(404);
+  });
+
+  it('reads the mailbox of scoped inboxes only', async () => {
+    const res = await api('get', `/workspaces/${wsA.uuid}/mailbox`);
+    expect(res.body.emails.map((e) => e.id)).toEqual(['m1']);
+    expect((await api('get', `/workspaces/${wsA.uuid}/mailbox/thread/t2`)).status).toBe(404);
+    expect((await api('get', `/workspaces/${wsA.uuid}/mailbox/unread`)).body.count).toBe(2);
+  });
+
+  it('refuses budget raises without a ceiling, but allows lowering', async () => {
+    const up = await api('put', `/workspaces/${wsA.uuid}/paid/dataforseo`).send({ dailyLimit: 999 });
+    expect(up.status).toBe(403);
+    expect(up.body.code).toBe('budget_raise');
+    const down = await api('put', `/workspaces/${wsA.uuid}/paid/dataforseo`).send({ dailyLimit: 1 });
+    expect(down.status).toBe(200);
+    expect(down.body.settings).toMatchObject({ dailyLimit: 1, monthlyLimit: 60 }); // the other fields kept
+    const rules = await api('get', `/workspaces/${wsA.uuid}/rules`);
+    expect(rules.body.engine).toHaveProperty('required');
+    expect(rules.body.paid.canEdit).toBe(true);
+    expect((await api('put', `/workspaces/${wsA.uuid}/rules`).send({ schedule: { maxSpendUsd: 50 } })).body.code).toBe('budget_raise');
+    expect((await api('put', `/workspaces/${wsA.uuid}/rules`).send({ engine: { minFitPoints: 20 } })).status).toBe(200);
+  });
+
+  it('never lets a key without "send" touch the master switch or test send', async () => {
+    const m = await api('put', `/workspaces/${wsA.uuid}/sending/master`).send({ enabled: true });
+    expect(m.status).toBe(403);
+    expect(m.body).toMatchObject({ code: 'forbidden', need: 'send' });
+    expect((await api('post', `/workspaces/${wsA.uuid}/sending/test`).send({ inbox: 'gabriela@holacasalibre.com', to: 'omar@airosofts.com' })).body.need).toBe('send');
+    const s = await api('get', `/workspaces/${wsA.uuid}/sending`);
+    expect(s.body.master.enabled).toBe(false);
+    expect(s.body.safety.requireDns).toBe(true);
+    const saved = await api('put', `/workspaces/${wsA.uuid}/sending`).send({ inboxes: { 'gabriela@holacasalibre.com': { dailyMax: 15, senderName: 'Gabriela' } } });
+    expect(saved.body.inboxes['gabriela@holacasalibre.com'].settings).toMatchObject({ dailyMax: 15, senderName: 'Gabriela' });
+    expect((await api('put', `/workspaces/${wsA.uuid}/sending`).send({ inboxes: { 'ryan@moreborrowers.com': { dailyMax: 5 } } })).status).toBe(400);
+  });
+
+  it('saves forwarding rules and the do-not-contact list within scope', async () => {
+    const f = await api('put', `/workspaces/${wsA.uuid}/forwarding`).send({ rules: [{ match: { type: 'domain', value: 'holacasalibre.com' }, to: ['info@casa-libre.com'] }] });
+    expect(f.status).toBe(200);
+    expect(f.body.rules).toHaveLength(1);
+    expect((await api('put', `/workspaces/${wsA.uuid}/forwarding`).send({ rules: [{ match: { type: 'domain', value: 'moreborrowers.com' }, to: ['a@b.com'] }] })).status).toBe(400);
+    const d = await api('post', `/workspaces/${wsA.uuid}/dnc`).send({ add: ['blocked@acme.com', 'nope.com', 'not valid'] });
+    expect(d.body).toMatchObject({ added: 2, total: 2 });
+  });
+
+  it('streams events over SSE', async () => {
+    const res = await new Promise((resolve, reject) => {
+      const srv = app.listen(0, async () => {
+        const port = srv.address().port;
+        const ctl = new AbortController();
+        try {
+          const r = await realFetch(`http://127.0.0.1:${port}/api/connect/v1/events?workspace=${wsA.uuid}`, { headers: auth(apiKey), signal: ctl.signal });
+          const reader = r.body.getReader();
+          let text = '';
+          const { emit } = await import('../src/connect/bus.js');
+          setTimeout(() => { emit(wsA.uuid, 'settings.changed', { what: 'x' }); emit(wsA.uuid, 'inbox.changed', { email: 'ryan@moreborrowers.com' }); emit(wsA.uuid, 'lead.new', { id: 'z' }); }, 50);
+          while (!/event: lead\.new/.test(text)) text += new TextDecoder().decode((await reader.read()).value);
+          ctl.abort(); srv.close();
+          resolve({ type: r.headers.get('content-type'), text });
+        } catch (e) { srv.close(); reject(e); }
+      });
+    });
+    expect(res.type).toMatch(/text\/event-stream/);
+    expect(res.text).toMatch(/event: hello/);
+    expect(res.text).toMatch(/event: settings\.changed/);
+    expect(res.text).not.toMatch(/moreborrowers/); // out-of-scope inbox event filtered
+  });
+});
+
+describe('campaigns and the sender', () => {
+  it('answers "Needs database setup (sql/011)" while the tables are missing', async () => {
+    setConnectDb({ url: 'https://x.app.example.test', key: 'sk_test', fetchImpl: createFakePostgrest('app.example.test', { without: ['connect_campaigns', 'connect_recipients', 'connect_send_log', 'connect_audit_log'] }).fetchImpl });
+    const res = await api('get', `/workspaces/${wsA.uuid}/campaigns`);
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ code: 'needs_db_setup', error: expect.stringMatching(/sql\/011_connect_and_sending\.sql/) });
+    const ov = await api('get', `/workspaces/${wsA.uuid}/overview`);
+    expect(ov.body.campaigns).toEqual({ needsDbSetup: true });
+    setConnectDb({ url: 'https://x.app.example.test', key: 'sk_test', fetchImpl: fake.fetchImpl });
+  });
+
+  let campaignId;
+  it('creates a campaign, adds an audience (DNC and invalid skipped), starts it without sending', async () => {
+    const c = await api('post', `/workspaces/${wsA.uuid}/campaigns`).send({ name: 'Agencies PY', inboxes: ['gabriela@holacasalibre.com'], steps: [{ subject: 'Hola {{first_name}}', body: 'Hi {{name}} from {{company}}' }, { subject: '', body: 'Following up', delayDays: 3 }] });
+    expect(c.status).toBe(201);
+    campaignId = c.body.id;
+    expect((await api('post', `/workspaces/${wsA.uuid}/campaigns`).send({ name: 'x', inboxes: ['ryan@moreborrowers.com'], steps: [{ subject: 's', body: 'b' }] })).status).toBe(400);
+    const a = await api('post', `/workspaces/${wsA.uuid}/campaigns/${campaignId}/audience`).send({ recipients: [
+      { email: 'ana@inmo.com.py', name: 'Ana Perez', company: 'Inmo', city: 'Asuncion', source: 'casa-libre:py:agency', sourceRef: 1 },
+      { email: 'ANA@inmo.com.py' }, { email: 'blocked@acme.com' }, { email: 'x@nope.com' }, { email: 'bad' },
+    ] });
+    expect(a.body).toMatchObject({ added: 1, total: 1, skipped: { invalid: 1, duplicate: 1, dnc: 2 } });
+    const started = await api('post', `/workspaces/${wsA.uuid}/campaigns/${campaignId}/start`);
+    expect(started.body.status).toBe('active');
+    expect((await api('get', `/workspaces/${wsA.uuid}/campaigns/${campaignId}/recipients`)).body.recipients[0]).toMatchObject({ email: 'ana@inmo.com.py', status: 'queued', step: 0 });
+    expect((await api('get', `/workspaces/${wsA.uuid}/send-log`)).body.entries).toEqual([]);
+  });
+
+  const sent = [];
+  const deps = (now) => ({
+    workspaces: async () => [wsA.uuid],
+    accounts: async () => [{ email: 'gabriela@holacasalibre.com', status: { code: 1, label: 'Active' }, warmup: { score: 100 } }],
+    received: async () => [],
+    send: async (conn, msg) => { sent.push({ conn, msg }); return { id: `<m${sent.length}@x>`, via: conn.type }; },
+    dns: async () => ({ checks: { spf: { ok: true }, dkim: { ok: true }, dmarc: { ok: true } } }),
+    now: () => now,
+    publicUrl: '',
+  });
+
+  it('sends nothing while the master switch is off (default)', async () => {
+    expect(await tickWorkspace(wsA.uuid, deps(new Date('2027-01-04T15:00:00Z')))).toBe('off');
+    expect(sent).toEqual([]);
+  });
+
+  it('with the master switch on and a login, sends the first step inside the rules and logs it', async () => {
+    await saveCreds(wsA.uuid, 'gabriela@holacasalibre.com', { type: 'smtp', host: 'smtp.gmail.com', port: 465, user: 'gabriela@holacasalibre.com', password: 'app-pass' });
+    await setMaster(wsA.uuid, true, 'test');
+    await saveSending(wsA.uuid, { inboxes: { 'gabriela@holacasalibre.com': { days: ['mon', 'tue', 'wed', 'thu', 'fri'], hoursFrom: '09:00', hoursTo: '17:00', timezone: 'America/New_York' } } });
+    _resetTick();
+    expect(await tickWorkspace(wsA.uuid, deps(new Date('2027-01-04T23:30:00Z')))).toBe('waiting'); // 18:30 New York: outside hours
+    expect(sent).toEqual([]);
+    expect(await tickWorkspace(wsA.uuid, deps(new Date('2027-01-04T15:00:00Z')))).toBe('sent 1');
+    expect(sent[0].msg).toMatchObject({ from: 'gabriela@holacasalibre.com', to: ['ana@inmo.com.py'], subject: 'Hola Ana' });
+    expect(sent[0].msg.text).not.toMatch(/unsubscribe/i);
+    const log = (await api('get', `/workspaces/${wsA.uuid}/send-log`)).body.entries;
+    expect(log[0]).toMatchObject({ recipient: 'ana@inmo.com.py', status: 'delivered', step: 0 });
+    const r = (await api('get', `/workspaces/${wsA.uuid}/campaigns/${campaignId}/recipients`)).body.recipients[0];
+    expect(r).toMatchObject({ step: 1, status: 'queued', inbox: 'gabriela@holacasalibre.com' });
+    // the next step waits for its delay
+    expect(await tickWorkspace(wsA.uuid, deps(new Date('2027-01-04T16:00:00Z')))).toBe('waiting');
+    expect(sent).toHaveLength(1);
+    const camp = (await api('get', `/workspaces/${wsA.uuid}/campaigns/${campaignId}`)).body;
+    expect(camp.stats).toMatchObject({ recipients: 1, sent: 1, delivered: 1 });
+  });
+
+  it('stops the sequence on a reply', async () => {
+    const d = deps(new Date('2027-01-05T15:00:00Z'));
+    d.received = async () => [{ from_address_email: 'ana@inmo.com.py', subject: 'Re: Hola', timestamp_email: '2027-01-05T14:00:00Z', body: { text: 'interested' } }];
+    await tickWorkspace(wsA.uuid, d);
+    const log = (await api('get', `/workspaces/${wsA.uuid}/send-log`)).body.entries[0];
+    expect(log.status).toBe('replied');
+    const r = (await api('get', `/workspaces/${wsA.uuid}/campaigns/${campaignId}/recipients`)).body.recipients[0];
+    expect(r.status).toBe('replied');
+    await setMaster(wsA.uuid, false, 'test');
+  });
+});

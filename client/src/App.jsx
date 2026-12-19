@@ -15,6 +15,7 @@ import AdminWorkspaces from './pages/AdminWorkspaces.jsx'
 import AdminWorkspace from './pages/AdminWorkspace.jsx'
 import Setup from './pages/Setup.jsx'
 import PaidApis from './pages/PaidApis.jsx'
+import ConnectedApps from './pages/ConnectedApps.jsx'
 import EmailPages from './pages/email/index.jsx'
 import { emailNav, emailPage } from './pages/email/nav.js'
 import { PRODUCTS, lastProduct, productHome, productOfPath, rememberProduct } from './pages/email/store.js'
@@ -236,7 +237,12 @@ function WorkspaceArea({ uuid, path }) {
             : page === 'users' ? <Users {...props} />
               : page === 'lenders' ? <Lenders {...props} canEdit={auth.kind === 'admin' || auth.role === 'owner' || info?.me?.role === 'owner'} />
               : page === 'lender-leads' ? <LenderLeads {...props} />
-              : page === 'settings' ? <PaidApis api={api} title="Settings" canEdit={auth.kind === 'admin' || auth.role === 'owner' || info?.me?.role === 'owner'} />
+              : page === 'settings' ? (
+                <>
+                  <PaidApis api={api} title="Settings" canEdit={auth.kind === 'admin' || auth.role === 'owner' || info?.me?.role === 'owner'} />
+                  <ConnectedApps api={api} uuid={uuid} canEdit={auth.kind === 'admin' || auth.role === 'owner' || info?.me?.role === 'owner'} />
+                </>
+              )
               : <NewSearch {...props} />}
     </Shell>
   )
