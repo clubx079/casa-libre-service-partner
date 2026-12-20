@@ -199,7 +199,7 @@ export function connectApiRouter() {
         const last = v.days?.[0];
         return { enabled: v.schedule.enabled, running: Boolean(v.running), today: v.today, next: v.next, last: last ? { id: last.id, status: last.status, good: last.totals?.good ?? 0, saved: last.totals?.saved ?? 0 } : null };
       }),
-      part(async () => { const list = await store.listCampaigns(ws); return { total: list.length, active: list.filter((c) => c.status === 'active').length }; }),
+      part(async () => { const list = await store.listCampaigns(ws); return { total: list.length, active: list.filter((c) => c.status === 'active').length, totals: store.sumStats(list) }; }),
       part(async () => {
         const s = await getSending(ws);
         let sentToday = 0;
@@ -723,6 +723,23 @@ export function connectOwnerRouter() {
   }));
   r.post('/tracking/check', wrap(async (req, res) => {
     try { const d = await ownerDomains(req.workspace.uuid); const t = await verifyTracking(req.workspace.uuid, d, { force: true, by: req.who.email || 'admin' }); res.json({ domains: d.map((x) => trackingView(x, t.domains[x])) }); } catch (e) { err(res, e); }
+  }));
+  // Results: the real campaigns sent by our sender with opens, clicks, replies and their rates (tests not counted),
+  // and every sent email (tests included and marked). Read only.
+  r.get('/results', wrap(async (req, res) => {
+    try {
+      if (!(await tablesReady().catch(() => false))) return res.json({ campaigns: [], totals: store.sumStats([]), dbSetup: SETUP_MESSAGE });
+      const campaigns = await store.listCampaigns(req.workspace.uuid);
+      res.json({ campaigns, totals: store.sumStats(campaigns), dbSetup: 'ready' });
+    } catch (e) { err(res, e); }
+  }));
+  r.get('/results/sent', wrap(async (req, res) => {
+    try {
+      if (!(await tablesReady().catch(() => false))) return res.json({ entries: [], total: 0, dbSetup: SETUP_MESSAGE });
+      const [log, campaigns] = await Promise.all([store.listSendLog(req.workspace.uuid, req.query || {}), store.listCampaigns(req.workspace.uuid)]);
+      const names = new Map(campaigns.map((c) => [c.id, c.name]));
+      res.json({ ...log, entries: log.entries.map((e) => ({ ...e, campaignName: e.campaignId ? names.get(e.campaignId) || null : null })), dbSetup: 'ready' });
+    } catch (e) { err(res, e); }
   }));
   r.put('/sending/master', requireOwner, wrap(async (req, res) => {
     try {

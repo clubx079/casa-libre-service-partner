@@ -690,3 +690,41 @@ describe('open / click tracking through per-domain tracking addresses', () => {
     expect(res.body.domains.map((d) => d.host)).toContain('track.holacasalibre.com');
   });
 });
+
+describe('Results: campaigns with open / click rates and every sent email', () => {
+  let store;
+  beforeAll(async () => { store = await import('../src/connect/sending/store.js'); });
+
+  it('sums campaign stats with the same rates (tests never counted)', () => {
+    const t = store.sumStats([{ stats: { sent: 10, delivered: 8, opened: 4, clicked: 2, replied: 1, bounced: 2 } }, { stats: { sent: 10, delivered: 10, opened: 5, clicked: 1, replied: 0, bounced: 0 } }]);
+    expect(t).toMatchObject({ sent: 20, delivered: 18, opened: 9, clicked: 3, replied: 1, bounced: 2, openRate: 50, clickRate: 16.7, replyRate: 5.6, bounceRate: 10 });
+    expect(store.sumStats([])).toMatchObject({ sent: 0, openRate: null, clickRate: null });
+  });
+
+  it('owner sees campaigns with rates and the sent emails, tests marked and filterable', async () => {
+    const c = await store.createCampaign(wsA.uuid, { name: 'Results test', inboxes: ['carlos@holacasalibre.com'], steps: [{ subject: 's', body: 'b' }] }, 'test');
+    const at = new Date().toISOString();
+    await store.insertLog({ id: '33333333-3333-4333-8333-333333333333', workspace_uuid: wsA.uuid, campaign_id: c.id, recipient: 'r1@x.com', inbox: 'carlos@holacasalibre.com', step: 0, subject: 'Hola', status: 'clicked', sent_at: at, opened_at: at, clicked_at: at });
+    await store.insertLog({ id: '44444444-4444-4444-8444-444444444444', workspace_uuid: wsA.uuid, campaign_id: null, recipient: 'me@x.com', inbox: 'carlos@holacasalibre.com', step: null, subject: 'Test', status: 'test', sent_at: at, opened_at: at, test: true });
+
+    const r = await request(app).get(`/api/workspaces/${wsA.uuid}/connect/results`).set(auth(ownerA));
+    expect(r.status).toBe(200);
+    expect(r.body.campaigns.find((x) => x.id === c.id).stats).toMatchObject({ sent: 1, delivered: 1, opened: 1, clicked: 1, openRate: 100, clickRate: 100 });
+    expect(r.body.totals.sent).toBeGreaterThanOrEqual(1);
+
+    const all = await request(app).get(`/api/workspaces/${wsA.uuid}/connect/results/sent`).set(auth(ownerA));
+    expect(all.status).toBe(200);
+    const real = all.body.entries.find((e) => e.id === '33333333-3333-4333-8333-333333333333');
+    expect(real).toMatchObject({ campaignName: 'Results test', test: false });
+    expect(real.clickedAt).toBeTruthy();
+    expect(all.body.entries.find((e) => e.id === '44444444-4444-4444-8444-444444444444')).toMatchObject({ test: true, campaignName: null });
+
+    const tests = await request(app).get(`/api/workspaces/${wsA.uuid}/connect/results/sent?test=only`).set(auth(ownerA));
+    expect(tests.body.entries.every((e) => e.test)).toBe(true);
+    const clicked = await request(app).get(`/api/workspaces/${wsA.uuid}/connect/results/sent?clicked=1&test=hide`).set(auth(ownerA));
+    expect(clicked.body.entries.map((e) => e.id)).toContain('33333333-3333-4333-8333-333333333333');
+    expect(clicked.body.entries.every((e) => e.clickedAt && !e.test)).toBe(true);
+
+    expect((await request(app).get(`/api/workspaces/${wsA.uuid}/connect/results`)).status).toBe(401);
+  });
+});

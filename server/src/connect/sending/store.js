@@ -54,6 +54,14 @@ async function statsFor(ids) {
   return res;
 }
 
+/** Totals over many campaigns' stats (tests are never in them), with the same rates. */
+export function sumStats(list = []) {
+  const keys = ['recipients', 'queued', 'sent', 'delivered', 'opened', 'clicked', 'replied', 'bounced', 'failed'];
+  const t = Object.fromEntries(keys.map((k) => [k, 0]));
+  for (const c of list) for (const k of keys) t[k] += Number(c?.stats?.[k] ?? c?.[k]) || 0;
+  return Object.assign(t, rates(t));
+}
+
 export async function listCampaigns(ws, { updatedSince = null } = {}) {
   await requireTables();
   const f = since(updatedSince);
@@ -147,13 +155,16 @@ export async function listRecipients(ws, id, query = {}) {
   return { ...pageOut(total, pg, (data || []).length), recipients: (data || []).map(recipOut) };
 }
 
-const logOut = (r) => ({ id: r.id, campaignId: r.campaign_id, recipient: r.recipient, inbox: r.inbox, step: r.step, subject: r.subject, status: r.status, error: r.error, sentAt: r.sent_at, openedAt: r.opened_at, clickedAt: r.clicked_at, repliedAt: r.replied_at, bouncedAt: r.bounced_at, updatedAt: r.updated_at });
+const logOut = (r) => ({ id: r.id, campaignId: r.campaign_id, recipient: r.recipient, inbox: r.inbox, step: r.step, subject: r.subject, status: r.status, error: r.error, sentAt: r.sent_at, openedAt: r.opened_at, clickedAt: r.clicked_at, repliedAt: r.replied_at, bouncedAt: r.bounced_at, updatedAt: r.updated_at, test: Boolean(r.test) });
 export async function listSendLog(ws, query = {}, { allowedInbox = () => true } = {}) {
   await requireTables();
   const pg = page(query);
   const f = [`workspace_uuid=eq.${q(ws)}`];
   if (query.campaign) f.push(`campaign_id=eq.${q(query.campaign)}`);
   if (query.status && LOG_STATUSES.includes(query.status)) f.push(`status=eq.${q(query.status)}`);
+  if (query.test === 'hide') f.push('test=is.false'); else if (query.test === 'only') f.push('test=is.true');
+  if (query.opened === '1') f.push('opened_at=not.is.null');
+  if (query.clicked === '1') f.push('clicked_at=not.is.null');
   const s = since(query.updated_since);
   if (s) f.push(`updated_at=gt.${q(s)}`);
   const { data, total } = await rest(`connect_send_log?select=*&${f.join('&')}&order=updated_at.desc&limit=${pg.limit}&offset=${pg.offset}`, { count: true });

@@ -8,6 +8,7 @@ import CampaignWizard from './CampaignWizard.jsx'
 import Lists from './Lists.jsx'
 import Rules from './Rules.jsx'
 import Mailbox from './Mailbox.jsx'
+import Results from './Results.jsx'
 import { useInstantly } from './instantly.jsx'
 
 // Email Campaigns Tool: routes live under /workspaces/:uuid/email/...
@@ -40,6 +41,7 @@ export default function EmailPages({ uuid, base, path, api, canEdit }) {
     return <CampaignWizard key={parts[1]} {...props} id={id} />
   }
   if (page === 'mailbox') return <Mailbox {...props} />
+  if (page === 'results') return <Results {...props} />
   if (page === 'campaigns') return <Campaigns {...props} />
   if (page === 'inboxes') return <Inboxes {...props} />
   if (page === 'domains') return <Domains {...props} />

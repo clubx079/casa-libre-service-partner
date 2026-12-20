@@ -34,6 +34,7 @@ const str = (v) => (v === null || v === undefined ? null : typeof v === 'object'
 function match(row, col, expr) {
   const i = expr.indexOf('.'); const op = expr.slice(0, i); const val = expr.slice(i + 1);
   const v = row[col];
+  if (op === 'not') return !match(row, col, val);
   switch (op) {
     case 'eq': return str(v) === unq(val);
     case 'neq': return str(v) !== unq(val);

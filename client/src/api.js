@@ -80,6 +80,8 @@ export function workspaceApi(uuid, token) {
     checkGmail: (inboxes) => r('/connect/sending/gmail/check', { method: 'POST', body: { inboxes } }),
     trackingAddresses: () => r('/connect/tracking'),
     checkTracking: () => r('/connect/tracking/check', { method: 'POST' }),
+    emailResults: () => r('/connect/results'),
+    emailSent: (query = {}) => r(`/connect/results/sent?${new URLSearchParams(query)}`),
     jobs: () => r('/jobs'),
     job: (id) => r(`/jobs/${id}`),
     leads: (id) => r(`/jobs/${id}/leads`),
