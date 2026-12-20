@@ -3,13 +3,16 @@
 //
 // kv rows (paid_api_settings, provider "kv:<key>"):
 //   connect:sending:<ws>     { master, safety, defaults, inboxes: { email: InboxSettings }, testRecipients }
-//   connect:creds:<ws>       { email: { type: smtp|relay, host, port, user, passwordEnc, updatedAt } }  (Lead Gen owner only)
+//   connect:creds:<ws>       { email: { type: smtp|relay|gmail, host, port, user, passwordEnc, updatedAt } }  (Lead Gen owner only)
+//   connect:gmail:<ws>       { clientEmail, clientId, projectId, keyId, privateKeyEnc, updatedAt, updatedBy }  Google service
+//                            account for "gmail" inboxes (Gmail API, domain-wide delegation); owner only, key encrypted
 //   connect:dnc:<ws>         { entries: [{ value, type, reason, addedAt, addedBy }] }
 //   connect:forwarding:<ws>  { rules: [...], updatedAt, updatedBy }
 import { kvGet, kvSet } from '../../kv.js';
 import { DAYS } from '../../lender/schedule/rules.js';
 import { domainOf } from '../../instantly/view.js';
 import { encrypt } from '../../auth.js';
+import { cleanServiceAccount, publicServiceAccount } from '../../mailer/gmail.js';
 
 export const SAFETY_DEFAULTS = {
   maxBouncePct: 3, // pause an inbox when its bounces over the last 7 days pass this share of sent mail
@@ -106,8 +109,9 @@ export const gapMs = (s, rnd = Math.random) => Math.round((s.minGapSec + rnd() *
  */
 export function eligibility({ creds = null, account = null, dns = null, safety = SAFETY_DEFAULTS, stats = {}, master = false }) {
   const blockers = [];
-  const connected = Boolean(creds?.type);
-  if (!connected) blockers.push('Not connected: no sending login for this inbox yet (it comes from the Google Workspace admin).');
+  const connected = Boolean(creds?.type) && !(creds.type === 'gmail' && !creds.clientEmail);
+  if (!creds?.type) blockers.push('Not connected: no sending login for this inbox yet (it comes from the Google Workspace admin).');
+  else if (!connected) blockers.push('Not connected: set to send through Gmail, but the workspace has no Google service account yet.');
   if (!master) blockers.push('Sending is switched off for this workspace (master switch).');
   const score = account?.warmup?.score;
   if (score == null) blockers.push('No warm-up health score yet.');
@@ -136,7 +140,7 @@ export function onDnc(entries = [], email) {
 
 // ---------- storage ----------
 
-const k = { sending: (ws) => `connect:sending:${ws}`, creds: (ws) => `connect:creds:${ws}`, dnc: (ws) => `connect:dnc:${ws}`, fwd: (ws) => `connect:forwarding:${ws}` };
+const k = { sending: (ws) => `connect:sending:${ws}`, creds: (ws) => `connect:creds:${ws}`, gmail: (ws) => `connect:gmail:${ws}`, dnc: (ws) => `connect:dnc:${ws}`, fwd: (ws) => `connect:forwarding:${ws}` };
 
 export async function getSending(ws) {
   const v = (await kvGet(k.sending(ws))) || {};
@@ -186,13 +190,39 @@ export async function setMaster(ws, enabled, by = null) {
 }
 
 // Sending logins per inbox (set in Lead Gen by its owner; secrets encrypted, never sent out).
-export async function getCreds(ws) { return (await kvGet(k.creds(ws))) || {}; }
-export const publicCreds = (c) => Object.fromEntries(Object.entries(c || {}).map(([e, v]) => [e, { type: v.type, host: v.host, port: v.port, user: v.user || null, hasPassword: Boolean(v.passwordEnc), updatedAt: v.updatedAt || null }]));
+const rawCreds = async (ws) => (await kvGet(k.creds(ws))) || {};
+/** Logins per inbox; "gmail" rows carry the workspace's service account (clientEmail, clientId, privateKeyEnc). */
+export async function getCreds(ws) {
+  const all = await rawCreds(ws);
+  if (!Object.values(all).some((v) => v?.type === 'gmail')) return all;
+  const sa = await getGmailAccount(ws);
+  return Object.fromEntries(Object.entries(all).map(([e, v]) => [e, v?.type === 'gmail' && sa ? { ...v, clientEmail: sa.clientEmail, clientId: sa.clientId, privateKeyEnc: sa.privateKeyEnc } : v]));
+}
+export const publicCreds = (c) => Object.fromEntries(Object.entries(c || {}).map(([e, v]) => [e, v.type === 'gmail'
+  ? { type: 'gmail', host: null, port: null, user: null, hasPassword: false, serviceAccount: v.clientEmail || null, updatedAt: v.updatedAt || null }
+  : { type: v.type, host: v.host, port: v.port, user: v.user || null, hasPassword: Boolean(v.passwordEnc), updatedAt: v.updatedAt || null }]));
+
+// Google service account for "gmail" inboxes (one per workspace).
+export async function getGmailAccount(ws) { const v = await kvGet(k.gmail(ws)); return v?.clientEmail ? v : null; }
+export async function saveGmailAccount(ws, input, by = null) {
+  if (input === null) { await kvSet(k.gmail(ws), {}, by); return null; }
+  const { value, errors } = cleanServiceAccount(input);
+  if (errors.length) { const x = new Error(errors.join(' ')); x.status = 400; throw x; }
+  const row = { ...value, updatedAt: new Date().toISOString(), updatedBy: by };
+  await kvSet(k.gmail(ws), row, by);
+  return publicServiceAccount(row);
+}
 export async function saveCreds(ws, email, input, by = null) {
   const e = String(email || '').trim().toLowerCase();
   if (!EMAIL.test(e)) { const x = new Error('Not an email address.'); x.status = 400; throw x; }
-  const all = await getCreds(ws);
-  if (input === null) { delete all[e]; await kvSet(k.creds(ws), all, by); return publicCreds(all); }
+  const all = await rawCreds(ws);
+  if (input === null) { delete all[e]; await kvSet(k.creds(ws), all, by); return publicCreds(await getCreds(ws)); }
+  if (input.type === 'gmail') {
+    if (!(await getGmailAccount(ws))) { const x = new Error('Add the Google service account first (Sending system > Send through Gmail).'); x.status = 400; throw x; }
+    all[e] = { type: 'gmail', updatedAt: new Date().toISOString(), updatedBy: by };
+    await kvSet(k.creds(ws), all, by);
+    return publicCreds(await getCreds(ws));
+  }
   const type = input.type === 'relay' ? 'relay' : 'smtp';
   const cur = all[e];
   const row = { type, host: String(input.host || (type === 'relay' ? 'smtp-relay.gmail.com' : 'smtp.gmail.com')).trim(), port: Number(input.port) || (type === 'relay' ? 587 : 465), updatedAt: new Date().toISOString(), updatedBy: by };
@@ -203,11 +233,12 @@ export async function saveCreds(ws, email, input, by = null) {
   }
   all[e] = row;
   await kvSet(k.creds(ws), all, by);
-  return publicCreds(all);
+  return publicCreds(await getCreds(ws));
 }
 /** Mailer connection object (src/mailer sendMail) for one inbox, or null. */
 export function mailerConnection(c) {
   if (!c?.type) return null;
+  if (c.type === 'gmail') return c.clientEmail && c.privateKeyEnc ? { type: 'gmail', clientEmail: c.clientEmail, clientId: c.clientId, privateKeyEnc: c.privateKeyEnc } : null;
   return c.type === 'relay' ? { type: 'relay', host: c.host, port: c.port } : { type: 'smtp', host: c.host, port: c.port, user: c.user, passwordEnc: c.passwordEnc };
 }
 

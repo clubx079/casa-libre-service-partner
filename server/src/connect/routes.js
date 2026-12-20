@@ -4,6 +4,7 @@
 // Instantly is warm-up + health only here too: nothing creates, launches or resumes an Instantly campaign or sends
 // through Instantly. Sending goes through our own sender (sending/tick.js) and only when the master switch is on.
 import express from 'express';
+import { publicServiceAccount, gmailAccessToken } from '../mailer/gmail.js';
 import { col } from '../db.js';
 import { requireOwner } from '../auth.js';
 import { localSafe } from '../localSafe.js';
@@ -21,7 +22,7 @@ import { checkDomain } from './dns.js';
 import { paidRaiseProblem, scheduleRaiseProblem } from './guards.js';
 import { ConnectError, tablesReady, page, pageOut, since, SETUP_MESSAGE, connectDbConfigured } from './db.js';
 import {
-  getSending, saveSending, setMaster, inboxSettings, getCreds, saveCreds, publicCreds, mailerConnection, getDnc, changeDnc, onDnc,
+  getSending, saveSending, setMaster, inboxSettings, getCreds, saveCreds, publicCreds, mailerConnection, getDnc, changeDnc, onDnc, getGmailAccount, saveGmailAccount,
   getForwarding, saveForwarding, eligibility, todayLimit, zonedNow,
 } from './sending/settings.js';
 import * as store from './sending/store.js';
@@ -80,7 +81,7 @@ async function sendingState(req, accounts) {
     const set = inboxSettings(s, email);
     const st = stats[email] || {};
     const el = eligibility({ creds: creds[email], account: accounts.find((a) => a.email.toLowerCase() === email) || null, dns: dnsBy.get(domainOf(email)), safety: s.safety, stats: st, master: s.master.enabled });
-    inboxes[email] = { settings: set, ...el, sentToday: st.sentToday || 0, todayLimit: todayLimit(set, st.firstDay, zonedNow(new Date(), set.timezone).day) };
+    inboxes[email] = { settings: set, ...el, via: creds[email]?.type || null, sentToday: st.sentToday || 0, todayLimit: todayLimit(set, st.firstDay, zonedNow(new Date(), set.timezone).day) };
   }
   return { s, inboxes };
 }
@@ -644,11 +645,39 @@ export function connectOwnerRouter() {
   r.get('/sending', wrap(async (req, res) => {
     try {
       const s = await getSending(req.workspace.uuid);
-      res.json({ master: s.master, testRecipients: s.testRecipients, creds: publicCreds(await getCreds(req.workspace.uuid)), tick: tickState(), dbSetup: (await tablesReady().catch(() => false)) ? 'ready' : SETUP_MESSAGE });
+      res.json({ master: s.master, testRecipients: s.testRecipients, creds: publicCreds(await getCreds(req.workspace.uuid)), gmail: publicServiceAccount(await getGmailAccount(req.workspace.uuid)), tick: tickState(), dbSetup: (await tablesReady().catch(() => false)) ? 'ready' : SETUP_MESSAGE });
     } catch (e) { err(res, e); }
   }));
   r.put('/sending/creds/:email', requireOwner, wrap(async (req, res) => {
     try { res.json({ creds: await saveCreds(req.workspace.uuid, req.params.email, req.body?.remove ? null : req.body || {}, req.who.email || 'admin') }); } catch (e) { err(res, e); }
+  }));
+  // Send through Gmail (Gmail API): the workspace's Google service account. The key is stored encrypted and never
+  // shown again; "check" asks Google for a send token as one inbox (proves domain-wide delegation) and sends nothing.
+  r.get('/sending/gmail', wrap(async (req, res) => { try { res.json({ gmail: publicServiceAccount(await getGmailAccount(req.workspace.uuid)) }); } catch (e) { err(res, e); } }));
+  r.put('/sending/gmail', requireOwner, wrap(async (req, res) => {
+    try { res.json({ gmail: await saveGmailAccount(req.workspace.uuid, req.body?.serviceAccount ?? req.body, req.who.email || 'admin') }); } catch (e) { err(res, e); }
+  }));
+  r.delete('/sending/gmail', requireOwner, wrap(async (req, res) => {
+    try {
+      const creds = await getCreds(req.workspace.uuid);
+      const using = Object.entries(creds).filter(([, v]) => v?.type === 'gmail').map(([e]) => e);
+      if (using.length) return res.status(409).json({ error: `These inboxes still send through Gmail: ${using.join(', ')}. Switch them to another login first.` });
+      await saveGmailAccount(req.workspace.uuid, null, req.who.email || 'admin');
+      res.json({ gmail: null });
+    } catch (e) { err(res, e); }
+  }));
+  r.post('/sending/gmail/check', requireOwner, wrap(async (req, res) => {
+    try {
+      const sa = await getGmailAccount(req.workspace.uuid);
+      if (!sa) return res.status(400).json({ error: 'No Google service account saved yet.' });
+      const inboxes = (Array.isArray(req.body?.inboxes) ? req.body.inboxes : [req.body?.inbox]).map((x) => String(x || '').trim().toLowerCase()).filter(Boolean).slice(0, 50);
+      if (!inboxes.length) return res.status(400).json({ error: 'Send { "inbox": "name@domain" } or { "inboxes": [...] }.' });
+      const results = [];
+      for (const inbox of inboxes) {
+        try { await gmailAccessToken(sa, inbox); results.push({ inbox, ok: true }); } catch (e) { results.push({ inbox, ok: false, error: e.message }); }
+      }
+      res.json({ results });
+    } catch (e) { err(res, e); }
   }));
   r.put('/sending/master', requireOwner, wrap(async (req, res) => {
     try {

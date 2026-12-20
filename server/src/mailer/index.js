@@ -3,10 +3,13 @@
 //            any inbox of the Workspace, no password.
 //   smtp   - any SMTP login (e.g. a Gmail/Workspace app password): host, port, user, password.
 //   resend - Resend HTTP API: API key + a verified from address.
+//   gmail  - Gmail API through the workspace's Google service account (domain-wide delegation): the mail is made
+//            inside the inbox's own Gmail like Instantly does, no SMTP and no server IP (see ./gmail.js).
 // Secrets are stored encrypted (auth.js encrypt) and never sent back to the browser.
 import nodemailer from 'nodemailer';
 import { encrypt, decrypt } from '../auth.js';
 import { assertNotLocalSafe } from '../localSafe.js';
+import { sendViaGmail } from './gmail.js';
 
 export const TRANSPORTS = ['relay', 'smtp', 'resend'];
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -74,6 +77,10 @@ export async function sendMail(conn, msg) {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(`Resend: ${body.message || body.error || res.status}`);
     return { id: body.id || null, via: 'resend' };
+  }
+  if (conn.type === 'gmail') {
+    if (!conn.clientEmail || !conn.privateKeyEnc) throw new Error('Gmail sending needs the workspace\'s Google service account (Connected apps > Sending system).');
+    return sendViaGmail(conn, { ...msg, to }, msg.from, { fetchImpl: fetchImpl || fetch });
   }
   const opts = conn.type === 'relay'
     ? { host: conn.host || 'smtp-relay.gmail.com', port: conn.port || 587, secure: false, requireTLS: true, name: conn.heloName || undefined }

@@ -103,6 +103,23 @@ function SendingCard({ api, canEdit }) {
     setMsg(null)
     try { await api.saveConnectCreds(f.email, f); setF({ ...f, password: '' }); setMsg({ ok: true, text: 'Saved. The password is stored encrypted and never shown again.' }); load() } catch (e) { setMsg({ ok: false, text: e.message }) }
   }
+  const [saText, setSaText] = useState('')
+  const [checks, setChecks] = useState(null)
+  const saveSa = async () => {
+    setMsg(null)
+    try { await api.saveGmailAccount(saText); setSaText(''); setMsg({ ok: true, text: 'Service account saved. Its private key is stored encrypted and never shown again.' }); load() } catch (e) { setMsg({ ok: false, text: e.message }) }
+  }
+  const removeSa = async () => {
+    if (!window.confirm('Remove the Google service account? Inboxes set to Gmail must be switched first.')) return
+    try { await api.removeGmailAccount(); load() } catch (e) { setMsg({ ok: false, text: e.message }) }
+  }
+  const checkGmail = async () => {
+    setChecks(null)
+    const list = Object.entries(d.creds || {}).filter(([, c]) => c.type === 'gmail').map(([e]) => e)
+    const inboxes = list.length ? list : (f.email ? [f.email] : [])
+    if (!inboxes.length) { setMsg({ ok: false, text: 'Type an inbox in the form below, or set one to Gmail first.' }); return }
+    try { setChecks((await api.checkGmail(inboxes)).results) } catch (e) { setMsg({ ok: false, text: e.message }) }
+  }
   const master = async (on) => {
     if (on && !window.confirm('Switch sending ON for this workspace? Active campaigns start sending from inboxes that pass every rule.')) return
     try { await api.setConnectMaster(on); load() } catch (e) { setError(e.message) }
@@ -122,11 +139,36 @@ function SendingCard({ api, canEdit }) {
           {d.master.updatedAt && <span className="text-[11px] text-muted">Changed {dateTime(d.master.updatedAt)} by {d.master.updatedBy}</span>}
         </div>
         <p className="text-[11px] text-muted">Test sends go only to: {d.testRecipients.join(', ')}</p>
+        <div className="rounded-[12px] border border-line p-3">
+          <p className="mb-1 text-[12px] font-semibold">Send through Gmail (like Instantly)</p>
+          <p className="mb-2 text-[11px] text-muted">The email is made inside each inbox's own Gmail and lands in its Sent folder, with no server address in it. Needs a Google Cloud service account with the Gmail API on, and in each Google Workspace's Admin console: Security, API controls, Domain-wide delegation, add its client ID with the scope https://www.googleapis.com/auth/gmail.send.</p>
+          {d.gmail ? (
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+              <Badge tone="ok">Service account set</Badge>
+              <span className="font-mono">{d.gmail.clientEmail}</span>
+              <span className="text-muted">client ID <span className="font-mono">{d.gmail.clientId}</span></span>
+              {d.gmail.updatedAt && <span className="text-[11px] text-muted">Saved {dateTime(d.gmail.updatedAt)}{d.gmail.updatedBy ? ` by ${d.gmail.updatedBy}` : ''}</span>}
+              {canEdit && <Button variant="small" onClick={checkGmail}>Check inboxes</Button>}
+              {canEdit && <Button variant="ghost" onClick={removeSa}>Remove</Button>}
+            </div>
+          ) : <p className="text-[12px] text-muted">No service account yet.</p>}
+          {checks && (
+            <ul className="mt-2 space-y-1 text-[12px]">
+              {checks.map((c) => <li key={c.inbox}><span className="font-mono">{c.inbox}</span>: {c.ok ? <span className="text-ok">Google allows sending as this inbox.</span> : <span className="text-bad">{c.error}</span>}</li>)}
+            </ul>
+          )}
+          {canEdit && (
+            <div className="mt-2 space-y-2">
+              <textarea className={`${inputClass} h-20 font-mono text-[11px]`} value={saText} onChange={(e) => setSaText(e.target.value)} placeholder={d.gmail ? 'Paste a new JSON key to replace it' : 'Paste the whole JSON key file of the service account'} />
+              <Button variant="small" onClick={saveSa} disabled={!saText.trim()}>Save service account</Button>
+            </div>
+          )}
+        </div>
         <div>
           <p className="mb-1 text-[12px] font-semibold">Inbox logins</p>
           {creds.length ? (
             <ul className="space-y-1 text-[12.5px]">
-              {creds.map(([email, c]) => <li key={email} className="flex flex-wrap items-center gap-2"><span className="font-mono">{email}</span><Badge tone="ok">Connected</Badge><span className="text-muted">{c.type} {c.host}:{c.port}</span></li>)}
+              {creds.map(([email, c]) => <li key={email} className="flex flex-wrap items-center gap-2"><span className="font-mono">{email}</span><Badge tone="ok">Connected</Badge><span className="text-muted">{c.type === 'gmail' ? `Gmail (as the inbox, via ${c.serviceAccount || 'no service account'})` : c.type === 'relay' ? `Google relay ${c.host}:${c.port}` : `${c.type} ${c.host}:${c.port}`}</span></li>)}
             </ul>
           ) : <p className="text-[12px] text-muted">No inbox has a sending login yet: every inbox shows "Not connected". The logins come from the Google Workspace admin.</p>}
         </div>
@@ -135,11 +177,12 @@ function SendingCard({ api, canEdit }) {
             <Field label="Inbox"><input className={inputClass} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value, user: f.user || e.target.value })} placeholder="gabriela@holacasalibre.com" /></Field>
             <Field label="Type">
               <select className={inputClass} value={f.type} onChange={(e) => setF({ ...f, type: e.target.value, host: e.target.value === 'relay' ? 'smtp-relay.gmail.com' : 'smtp.gmail.com', port: e.target.value === 'relay' ? 587 : 465 })}>
+                <option value="gmail" disabled={!d.gmail}>Send through Gmail (like Instantly){d.gmail ? '' : ': add the service account first'}</option>
                 <option value="smtp">Google Workspace login (app password)</option>
                 <option value="relay">Google Workspace SMTP relay (by server IP)</option>
               </select>
             </Field>
-            <Field label="Host and port"><div className="flex gap-2"><input className={inputClass} value={f.host} onChange={(e) => setF({ ...f, host: e.target.value })} /><input className={`${inputClass} w-24 font-mono`} value={f.port} onChange={(e) => setF({ ...f, port: e.target.value })} /></div></Field>
+            {f.type !== 'gmail' && <Field label="Host and port"><div className="flex gap-2"><input className={inputClass} value={f.host} onChange={(e) => setF({ ...f, host: e.target.value })} /><input className={`${inputClass} w-24 font-mono`} value={f.port} onChange={(e) => setF({ ...f, port: e.target.value })} /></div></Field>}
             {f.type === 'smtp' && <Field label="User"><input className={inputClass} value={f.user} onChange={(e) => setF({ ...f, user: e.target.value })} /></Field>}
             {f.type === 'smtp' && <Field label="App password"><input type="password" className={inputClass} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} autoComplete="new-password" /></Field>}
             <div className="flex items-end"><Button variant="primary" onClick={saveCreds} disabled={!f.email}>Save login</Button></div>

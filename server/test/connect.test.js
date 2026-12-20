@@ -503,3 +503,97 @@ describe('campaigns and the sender', () => {
     await setMaster(wsA.uuid, false, 'test');
   });
 });
+
+describe('send through Gmail (Gmail API, like Instantly)', () => {
+  let gm, mailer, settings, pubKey, saJson;
+  const TOKEN = 'https://oauth2.googleapis.com/token';
+  const SEND = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send';
+  beforeAll(async () => {
+    gm = await import('../src/mailer/gmail.js');
+    mailer = await import('../src/mailer/index.js');
+    settings = await import('../src/connect/sending/settings.js');
+    const crypto = await import('node:crypto');
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    pubKey = publicKey;
+    saJson = JSON.stringify({ type: 'service_account', project_id: 'lg-send', private_key_id: 'abcdef1234567890', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }), client_email: 'sender@lg-send.iam.gserviceaccount.com', client_id: '123456789012345678901' });
+  });
+  beforeEach(() => gm._resetGmailTokens());
+  afterAll(() => mailer.setMailerDeps({ fetch: null }));
+
+  const fakeGoogle = (calls, { refuse = null } = {}) => async (url, opts) => {
+    calls.push({ url, opts });
+    if (url === TOKEN) {
+      if (refuse) return new Response(JSON.stringify({ error: refuse, error_description: 'Client is unauthorized to retrieve access tokens using this method.' }), { status: 401 });
+      return new Response(JSON.stringify({ access_token: 'ya29.test', expires_in: 3600 }), { status: 200 });
+    }
+    if (url === SEND) return new Response(JSON.stringify({ id: 'g1', threadId: 't1' }), { status: 200 });
+    return new Response('{}', { status: 404 });
+  };
+
+  it('checks the service-account key and stores the private key encrypted', () => {
+    expect(gm.cleanServiceAccount('not json').errors[0]).toMatch(/whole JSON key/);
+    expect(gm.cleanServiceAccount({ type: 'authorized_user' }).errors.join(' ')).toMatch(/service_account/);
+    const { value, errors } = gm.cleanServiceAccount(saJson);
+    expect(errors).toEqual([]);
+    expect(value).toMatchObject({ clientEmail: 'sender@lg-send.iam.gserviceaccount.com', clientId: '123456789012345678901', projectId: 'lg-send' });
+    expect(value.privateKeyEnc).not.toMatch(/PRIVATE KEY/);
+    expect(JSON.stringify(gm.publicServiceAccount(value))).not.toMatch(/privateKey|PRIVATE/);
+  });
+
+  it('sends as the inbox with a delegated token and the full message, and reuses the token', async () => {
+    const calls = [];
+    mailer.setMailerDeps({ fetch: fakeGoogle(calls) });
+    const conn = { type: 'gmail', ...gm.cleanServiceAccount(saJson).value };
+    const out = await mailer.sendMail(conn, { from: 'lauren@borrowerpipeline.com', fromName: 'Lauren Hayes', to: ['omar@airosofts.com'], subject: 'Quick question', text: 'Hi Omar', html: '<p>Hi Omar</p>' });
+    expect(out).toMatchObject({ via: 'gmail', gmailId: 'g1', threadId: 't1' });
+    expect(out.id).toMatch(/^<.+@borrowerpipeline\.com>$/);
+    const jwt = (await import('jsonwebtoken')).default;
+    const claims = jwt.verify(new URLSearchParams(calls[0].opts.body).get('assertion'), pubKey, { algorithms: ['RS256'] });
+    expect(claims).toMatchObject({ iss: 'sender@lg-send.iam.gserviceaccount.com', sub: 'lauren@borrowerpipeline.com', scope: 'https://www.googleapis.com/auth/gmail.send', aud: TOKEN });
+    expect(calls[1].opts.headers.Authorization).toBe('Bearer ya29.test');
+    const raw = Buffer.from(JSON.parse(calls[1].opts.body).raw, 'base64url').toString();
+    expect(raw).toMatch(/From: Lauren Hayes <lauren@borrowerpipeline\.com>/);
+    expect(raw).toMatch(/To: omar@airosofts\.com/);
+    expect(raw).toMatch(/Subject: Quick question/);
+    expect(raw).not.toMatch(/unsubscribe/i);
+    await mailer.sendMail(conn, { from: 'lauren@borrowerpipeline.com', to: ['omar@airosofts.com'], subject: 'Again', text: 'x' });
+    expect(calls.filter((c) => c.url === TOKEN)).toHaveLength(1);
+  });
+
+  it('explains a missing domain-wide delegation in plain words', async () => {
+    mailer.setMailerDeps({ fetch: fakeGoogle([], { refuse: 'unauthorized_client' }) });
+    const conn = { type: 'gmail', ...gm.cleanServiceAccount(saJson).value };
+    await expect(mailer.sendMail(conn, { from: 'camila@casalibreinmuebles.com', to: ['omar@airosofts.com'], subject: 's', text: 't' }))
+      .rejects.toThrow(/Domain-wide delegation.*123456789012345678901.*gmail\.send/);
+    await expect(mailer.sendMail({ type: 'gmail' }, { from: 'a@b.com', to: ['c@d.com'], subject: 's', text: 't' })).rejects.toThrow(/service account/);
+  });
+
+  it('an inbox can be set to Gmail only after the workspace has a service account; the key never leaves Lead Gen', async () => {
+    const owner = (m, p) => request(app)[m](`/api/workspaces/${wsA.uuid}/connect${p}`).set(auth(ownerA));
+    const inbox = 'diego@casalibreinmuebles.com';
+    await expect(settings.saveCreds(wsA.uuid, inbox, { type: 'gmail' })).rejects.toThrow(/service account first/);
+    const put = await owner('put', '/sending/gmail').send({ serviceAccount: saJson });
+    expect(put.status).toBe(200);
+    expect(put.body.gmail).toMatchObject({ clientEmail: 'sender@lg-send.iam.gserviceaccount.com', clientId: '123456789012345678901' });
+    expect(JSON.stringify(put.body)).not.toMatch(/PRIVATE KEY|privateKeyEnc/);
+    expect((await owner('put', '/sending/gmail').send({ serviceAccount: '{}' })).status).toBe(400);
+    const pub = await settings.saveCreds(wsA.uuid, inbox, { type: 'gmail' });
+    expect(pub[inbox]).toMatchObject({ type: 'gmail', serviceAccount: 'sender@lg-send.iam.gserviceaccount.com' });
+    const creds = await settings.getCreds(wsA.uuid);
+    expect(settings.mailerConnection(creds[inbox])).toMatchObject({ type: 'gmail', clientEmail: 'sender@lg-send.iam.gserviceaccount.com' });
+    expect(settings.eligibility({ creds: creds[inbox] }).connected).toBe(true);
+    expect(settings.eligibility({ creds: { type: 'gmail' } }).blockers.join(' ')).toMatch(/no Google service account/);
+    const view = await owner('get', '/sending');
+    expect(view.body.gmail.clientEmail).toBe('sender@lg-send.iam.gserviceaccount.com');
+    expect(JSON.stringify(view.body)).not.toMatch(/PRIVATE KEY|privateKeyEnc/);
+    const v1 = (await api('get', `/workspaces/${wsA.uuid}/sending`)).body;
+    expect(JSON.stringify(v1)).not.toMatch(/PRIVATE KEY|privateKeyEnc/);
+    expect((await owner('delete', '/sending/gmail')).status).toBe(409); // still used by an inbox
+    mailer.setMailerDeps({ fetch: fakeGoogle([], { refuse: 'unauthorized_client' }) });
+    const chk = await owner('post', '/sending/gmail/check').send({ inboxes: [inbox] });
+    expect(chk.body.results[0]).toMatchObject({ inbox, ok: false });
+    await settings.saveCreds(wsA.uuid, inbox, null);
+    expect((await owner('delete', '/sending/gmail')).status).toBe(200);
+    expect((await owner('get', '/sending')).body.gmail).toBeNull();
+  });
+});
