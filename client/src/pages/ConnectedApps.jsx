@@ -8,7 +8,7 @@ import { Toggle } from './email/shared.jsx'
 
 const list = (s) => String(s || '').split(/[\s,]+/).map((x) => x.trim()).filter(Boolean)
 const PROVIDERS = [['claude', 'Claude', 'US$'], ['dataforseo', 'DataForSEO', 'US$'], ['millionverifier', 'MillionVerifier', 'checks']]
-const emptyForm = (ws) => ({ name: '', consumer: 'Casa-Libre admin', workspaces: ws ? [ws] : [], domains: '', inboxes: '', lists: '*', permissions: { inboxes: false, rules: false, campaigns: false, send: false }, ceilings: {}, rateLimitPerMinute: 120 })
+const emptyForm = (ws) => ({ name: '', consumer: 'Casa-Libre admin', workspaces: ws ? [ws] : [], domains: '', inboxes: '', lists: '*', permissions: { inboxes: false, rules: false, campaigns: false, leads: false, send: false }, ceilings: {}, rateLimitPerMinute: 120 })
 
 function KeyForm({ data, uuid, initial, onSaved, onCancel, api }) {
   const [f, setF] = useState(initial || emptyForm(uuid))

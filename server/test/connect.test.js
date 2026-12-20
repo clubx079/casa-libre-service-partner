@@ -60,7 +60,7 @@ describe('API keys: input and scopes', () => {
     const { value, errors } = cleanKeyInput({ name: 'Casa-Libre admin', consumer: 'Casa-Libre admin', scopes: { workspaces: ['w1'], domains: 'casalibreinmuebles.com, holacasalibre.com' }, permissions: { inboxes: true, send: false, rules: 1 } }, { workspaces: ['w1'] });
     expect(errors).toEqual([]);
     expect(value.scopes).toMatchObject({ workspaces: ['w1'], domains: ['casalibreinmuebles.com', 'holacasalibre.com'], inboxes: [], lists: ['*'] });
-    expect(value.permissions).toEqual({ read: true, inboxes: true, rules: true, campaigns: false, send: false });
+    expect(value.permissions).toEqual({ read: true, inboxes: true, rules: true, campaigns: false, leads: false, send: false });
     expect(cleanKeyInput({ name: 'x', scopes: { workspaces: ['other'] } }, { workspaces: ['w1'] }).errors.join()).toMatch(/own workspace/);
     expect(cleanKeyInput({ name: '', scopes: { workspaces: [] } }, { workspaces: [] }).errors).toHaveLength(2);
     expect(cleanKeyInput({ name: 'x', scopes: { workspaces: ['w1'], domains: ['not a domain'] } }, { workspaces: ['w1'] }).errors.join()).toMatch(/Not a domain/);
@@ -272,7 +272,7 @@ describe('Connected apps: keys in Lead Gen', () => {
   it('GET /me shows scopes and permissions; bad keys get 401', async () => {
     const me = await api('get', '/me');
     expect(me.status).toBe(200);
-    expect(me.body.permissions).toEqual({ read: true, inboxes: true, rules: true, campaigns: true, send: false });
+    expect(me.body.permissions).toEqual({ read: true, inboxes: true, rules: true, campaigns: true, leads: false, send: false });
     expect(me.body.scopes.workspaces).toEqual([{ uuid: wsA.uuid, name: 'Airosofts' }]);
     expect(me.body.scopes.domains).toEqual(['casalibreinmuebles.com', 'holacasalibre.com']);
     expect((await api('get', '/me', 'lgk_0000000000_wrongwrongwrongwrongwrong')).status).toBe(401);
@@ -325,6 +325,39 @@ describe('Connected apps API v1', () => {
     const fresh = await api('get', `/workspaces/${wsA.uuid}/leads?updated_since=2026-12-10T00:00:00Z&refresh=1`);
     expect(fresh.body.leads.map((l) => l.id)).toEqual(['l1']);
     expect((await api('get', `/workspaces/${wsA.uuid}/leads/l3`)).status).toBe(404);
+  });
+
+  it('filters leads by sales status and lists the statuses', async () => {
+    const res = await api('get', `/workspaces/${wsA.uuid}/leads?status=new&refresh=1`);
+    expect(res.body.total).toBe(2);
+    expect(res.body.statuses.map((s) => s.value)).toContain('interested');
+    expect((await api('get', `/workspaces/${wsA.uuid}/leads?status=client`)).body.total).toBe(0);
+  });
+
+  it('works a lead (status + note) only with the "leads" permission, never on a LOCAL_SAFE copy', async () => {
+    expect((await api('patch', `/workspaces/${wsA.uuid}/leads/l1`).send({ status: 'interested' })).body).toMatchObject({ code: 'forbidden', need: 'leads' });
+    const made = await request(app).post(`/api/workspaces/${wsA.uuid}/connect/keys`).set(auth(ownerA))
+      .send({ name: 'AiroLend', consumer: 'AiroLend', scopes: { workspaces: [wsA.uuid], domains: ['moreborrowers.com'], lists: ['run-a'] }, permissions: { leads: true } });
+    expect(made.status).toBe(201);
+    const k = made.body.token;
+    expect((await api('get', '/me', k)).body.permissions).toMatchObject({ leads: true, send: false, campaigns: false });
+    expect((await api('patch', `/workspaces/${wsA.uuid}/leads/l1`, k).send({ status: 'nope' })).status).toBe(400);
+    expect((await api('patch', `/workspaces/${wsA.uuid}/leads/l1`, k).send({})).status).toBe(400);
+    expect((await api('patch', `/workspaces/${wsA.uuid}/leads/l2`, k).send({ status: 'talked' })).status).toBe(404);
+    expect((await api('patch', `/workspaces/${wsB.uuid}/leads/l3`, k).send({ status: 'talked' })).body.code).toBe('out_of_scope');
+    process.env.LOCAL_SAFE = '1';
+    try {
+      const blocked = await api('patch', `/workspaces/${wsA.uuid}/leads/l1`, k).send({ status: 'interested' });
+      expect(blocked.status).toBe(403);
+      expect(blocked.body.code).toBe('local_safe');
+    } finally { delete process.env.LOCAL_SAFE; }
+    expect(fake.tables.lender_leads.find((l) => l.id === 'l1').sales_status).toBeUndefined();
+    const ok = await api('patch', `/workspaces/${wsA.uuid}/leads/l1`, k).send({ status: 'interested', note: 'Call back Monday' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.saved).toMatchObject({ id: 'l1', sales_status: 'interested', sales_note: 'Call back Monday', sales_updated_by: 'AiroLend: AiroLend' });
+    const list = await api('get', `/workspaces/${wsA.uuid}/leads?status=interested`, k);
+    expect(list.body.leads.map((l) => l.id)).toEqual(['l1']);
+    expect(list.body.leads[0].sales_note).toBe('Call back Monday');
   });
 
   it('reads the mailbox of scoped inboxes only', async () => {

@@ -10,6 +10,7 @@ export const PERMISSIONS = {
   inboxes: 'Manage inboxes and warm-up (pause / resume, warm-up on / off and settings, reply forwarding)',
   rules: 'Manage lead engine rules, the daily schedule and paid budgets (budgets only within the ceilings below)',
   campaigns: 'Manage campaigns, audiences, sending settings and the do-not-contact list',
+  leads: 'Work leads: set each lead\'s sales status and note',
   send: 'Send: the master Sending switch and test sends',
 };
 export const PERM_KEYS = Object.keys(PERMISSIONS);

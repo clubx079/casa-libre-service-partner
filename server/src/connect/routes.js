@@ -10,6 +10,7 @@ import { localSafe } from '../localSafe.js';
 import { summarizeAccounts, warmupPatch, domainOf } from '../instantly/view.js';
 import { instantlyFor, instantlyAccounts, instantlyChanged, InstantlyError } from '../instantly/routes.js';
 import { shapeMailItem, shapeMailMessage, MAIL_FOLDERS } from '../instantly/view.js';
+import { SALES_STATUSES } from '../lender/leadView.js';
 import {
   PERMISSIONS, PERM_KEYS, CONSUMERS, cleanKeyInput, createKey, listKeys, getKey, updateKey, revokeKey, publicKey, verifyToken, touchKey,
   rateCheck, hasPerm, workspaceAllowed, inboxAllowed, domainAllowed, listAllowed, allLists,
@@ -32,7 +33,7 @@ const fail = (status, message, code, extra = {}) => new ConnectError(message, st
 const ENGINE_FIELDS = ['required', 'collect', 'grades', 'minFitPoints', 'saveMode', 'enrichOthers', 'target', 'targetMax'];
 const SCHEDULE_FIELDS = ['enabled', 'time', 'timezone', 'days', 'allStates', 'states', 'grokMode', 'maxHours', 'maxSpendUsd', 'maxEmailChecks'];
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
-const LEAD_FIELDS = ['id', 'company', 'domain', 'website', 'grade', 'points', 'type', 'owner_name', 'owner_title', 'owner_email', 'owner_email_status', 'owner_phone', 'owner_linkedin', 'phone', 'email', 'business_email', 'business_phone', 'city', 'state', 'run_name', 'why_fit', 'sales_status', 'first_seen', 'updated_at'];
+const LEAD_FIELDS = ['id', 'company', 'domain', 'website', 'grade', 'points', 'type', 'owner_name', 'owner_title', 'owner_email', 'owner_email_status', 'owner_phone', 'owner_linkedin', 'phone', 'email', 'business_email', 'business_phone', 'city', 'state', 'run_name', 'why_fit', 'sales_status', 'sales_note', 'sales_updated_at', 'sales_updated_by', 'first_seen', 'updated_at'];
 
 function sendError(res, e) {
   if (e instanceof InstantlyError) return res.status(502).json({ error: e.message, code: 'instantly' });
@@ -297,9 +298,35 @@ export function connectApiRouter() {
     if (req.query.grade === 'A' || req.query.grade === 'B') rows = rows.filter((l) => l.grade === req.query.grade);
     if (s) rows = rows.filter((l) => String(l.updated_at || l.first_seen || '') > s);
     if (text) rows = rows.filter((l) => [l.company, l.domain, l.owner_name, l.city, l.state].some((x) => String(x || '').toLowerCase().includes(text)));
+    const status = String(req.query.status || '').trim();
+    if (status && status !== 'any') rows = rows.filter((l) => (l.sales_status || 'new') === status);
     const pg = page(req.query);
     const slice = rows.slice(pg.offset, pg.offset + pg.limit).map((l) => pick(l, LEAD_FIELDS));
-    res.json({ configured: true, ...pageOut(rows.length, pg, slice.length), leads: slice });
+    res.json({ configured: true, ...pageOut(rows.length, pg, slice.length), leads: slice, statuses: SALES_STATUSES.map(({ value, label }) => ({ value, label })) });
+  }));
+  // Work a lead from the connected app: sales status and/or note (the same fields as Lead Gen's own Leads page).
+  // These are existing lead rows, so a local copy (LOCAL_SAFE=1) never changes them.
+  w.patch('/leads/:id', need('leads'), wrap(async (req, res) => {
+    const b = req.body || {};
+    const patch = {};
+    if (b.status !== undefined) {
+      if (!SALES_STATUSES.some((s) => s.value === b.status)) throw fail(400, `Unknown sales status. Use one of: ${SALES_STATUSES.map((s) => s.value).join(', ')}.`, 'bad_request');
+      patch.status = b.status;
+    }
+    if (b.note !== undefined) {
+      if (b.note !== null && typeof b.note !== 'string') throw fail(400, 'The note must be text (or null to clear it).', 'bad_request');
+      patch.note = b.note === null ? null : b.note.slice(0, 4000);
+    }
+    if (!Object.keys(patch).length) throw fail(400, 'Send a status and/or a note.', 'bad_request');
+    const { leadDb } = await import('../lender/leadDb.js');
+    const db = leadDb();
+    if (!db.configured) throw fail(503, 'Lead Finder DB is not configured.', 'not_configured');
+    const lead = await db.get(req.ws.uuid, req.params.id);
+    if (!lead || !listAllowed(req.key, lead.run_name)) throw fail(404, 'Lead not found.', 'not_found');
+    if (localSafe()) throw fail(403, 'Lead changes are blocked on this local copy (LOCAL_SAFE=1): it reads the real leads but never changes them.', 'local_safe');
+    const saved = await db.saveSales(req.ws.uuid, req.params.id, patch, `${req.key.consumer}: ${req.key.name}`.slice(0, 120));
+    leadsCache.delete(req.ws.uuid);
+    res.json({ saved });
   }));
   w.get('/leads/:id', wrap(async (req, res) => {
     const { leadDb } = await import('../lender/leadDb.js');
