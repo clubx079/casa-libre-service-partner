@@ -120,6 +120,13 @@ function SendingCard({ api, canEdit }) {
     if (!inboxes.length) { setMsg({ ok: false, text: 'Type an inbox in the form below, or set one to Gmail first.' }); return }
     try { setChecks((await api.checkGmail(inboxes)).results) } catch (e) { setMsg({ ok: false, text: e.message }) }
   }
+  const [track, setTrack] = useState(null)
+  const [trackBusy, setTrackBusy] = useState(false)
+  useEffect(() => { api.trackingAddresses().then((x) => setTrack(x.domains)).catch(() => {}) }, [api])
+  const checkTracking = async () => {
+    setTrackBusy(true)
+    try { setTrack((await api.checkTracking()).domains) } catch (e) { setMsg({ ok: false, text: e.message }) } finally { setTrackBusy(false) }
+  }
   const master = async (on) => {
     if (on && !window.confirm('Switch sending ON for this workspace? Active campaigns start sending from inboxes that pass every rule.')) return
     try { await api.setConnectMaster(on); load() } catch (e) { setError(e.message) }
@@ -163,6 +170,24 @@ function SendingCard({ api, canEdit }) {
               <Button variant="small" onClick={saveSa} disabled={!saText.trim()}>Save service account</Button>
             </div>
           )}
+        </div>
+        <div className="rounded-[12px] border border-line p-3">
+          <p className="mb-1 text-[12px] font-semibold">Open and click tracking addresses</p>
+          <p className="mb-2 text-[11px] text-muted">Every email is tracked (opens and clicks) through its own domain's address, track.&lt;domain&gt;, like Instantly's custom tracking domains, so the links in the mail match the sender. For each domain: add the DNS record below (DNS only, grey cloud), then add the address to the Lead Gen app's domains in AiroStack. An inbox that tracks does not send until its address passes the check.</p>
+          {track?.length ? (
+            <ul className="space-y-1.5 text-[12.5px]">
+              {track.map((t) => (
+                <li key={t.domain} className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono">{t.host}</span>
+                  {t.ok ? <Badge tone="ok">Working</Badge> : <Badge tone="warn">Not working yet</Badge>}
+                  <span className="text-[11px] text-muted">DNS: {t.dns.type} <span className="font-mono">{t.dns.name}</span> → <span className="font-mono">{t.dns.value || 'the Lead Gen host'}</span></span>
+                  {!t.ok && t.error && <span className="w-full text-[11px] text-bad">{t.error}</span>}
+                  {t.checkedAt && <span className="text-[11px] text-muted">checked {dateTime(t.checkedAt)}</span>}
+                </li>
+              ))}
+            </ul>
+          ) : <p className="text-[12px] text-muted">No sending domains yet.</p>}
+          {canEdit && <div className="mt-2"><Button variant="small" onClick={checkTracking} disabled={trackBusy}>{trackBusy ? 'Checking…' : 'Check addresses now'}</Button></div>}
         </div>
         <div>
           <p className="mb-1 text-[12px] font-semibold">Inbox logins</p>

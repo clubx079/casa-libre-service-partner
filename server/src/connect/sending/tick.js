@@ -10,6 +10,7 @@ import { tablesReady } from '../db.js';
 import { emit } from '../bus.js';
 import { getSending, inboxSettings, getCreds, mailerConnection, getDnc, onDnc, eligibility, inWindow, todayLimit, gapMs, zonedNow, getForwarding } from './settings.js';
 import { renderEmail } from './render.js';
+import { verifyTracking, getTracking, trackingBase, wantsTracking, trackingHostFor, domainOfInbox } from './tracking.js';
 import * as store from './store.js';
 import { checkDomain } from '../dns.js';
 
@@ -25,7 +26,8 @@ async function realDeps() {
     send: (conn, msg) => mailer.sendMail(conn, msg),
     dns: (domain) => checkDomain(domain),
     now: () => new Date(),
-    publicUrl: process.env.LEADGEN_PUBLIC_URL || '',
+    // Tracking addresses (track.<domain>) of these domains; failing ones are re-checked every 10 minutes.
+    tracking: (ws, domains) => verifyTracking(ws, domains),
   };
 }
 
@@ -91,11 +93,17 @@ export async function tickWorkspace(ws, deps) {
   const utcToday = nowIso.slice(0, 10);
   const stats = await store.inboxStats(ws, { today: `${utcToday}T00:00:00.000Z`, weekAgo: new Date(now - 7 * 864e5).toISOString() });
   const dnsCache = new Map();
+  const domains = [...new Set(campaigns.flatMap((c) => (c.inboxes || []).map(domainOfInbox)))];
+  const tracking = await (deps.tracking ? deps.tracking(ws, domains) : getTracking(ws)).catch(() => ({ domains: {} }));
+  const trackFor = (inbox, set) => {
+    const d = domainOfInbox(inbox); const row = tracking.domains?.[d];
+    return { needed: wantsTracking(set), ok: Boolean(row?.ok), host: trackingHostFor(d), error: row?.error || null };
+  };
   const ready = async (inbox) => {
     const set = inboxSettings(s, inbox);
     const d = inbox.split('@')[1];
     if (!dnsCache.has(d)) dnsCache.set(d, await deps.dns(d).catch(() => null));
-    const el = eligibility({ creds: creds[inbox], account: acct.get(inbox) || null, dns: dnsCache.get(d), safety: s.safety, stats: stats[inbox] || {}, master: true });
+    const el = eligibility({ creds: creds[inbox], account: acct.get(inbox) || null, dns: dnsCache.get(d), safety: s.safety, stats: stats[inbox] || {}, master: true, tracking: trackFor(inbox, set) });
     if (!el.canSend || !inWindow(set, now)) return null;
     const st7 = stats[inbox] || {};
     const limit = todayLimit(set, st7.firstDay, zonedNow(now, set.timezone).day);
@@ -126,7 +134,7 @@ export async function tickWorkspace(ws, deps) {
       for (const i of pool) { set = await ready(i); if (set) { inbox = i; break; } }
       if (!inbox) continue;
       const log = { id: (await import('node:crypto')).randomUUID(), workspace_uuid: ws, campaign_id: c.id, recipient_id: r.id, recipient: email, inbox, step: r.step };
-      const msg = renderEmail(step, r, set, { base: deps.publicUrl, id: log.id });
+      const msg = renderEmail(step, r, set, { base: trackingBase(tracking, inbox), id: log.id });
       try {
         const res = await deps.send(mailerConnection(creds[inbox]), { from: inbox, fromName: set.senderName || undefined, to: [email], subject: msg.subject, text: msg.text, html: msg.html });
         await store.insertLog({ ...log, subject: msg.subject, status: 'delivered', message_id: res?.id || null, sent_at: nowIso });

@@ -161,8 +161,8 @@ describe('sending rules', () => {
     const m = renderEmail({ subject: 'Hola {{first_name}}', body: 'Hi {{name}} at {{company}} in {{city}}.\n\nSee https://casa-libre.com.py' }, { name: 'Ana Perez', company: 'Inmo', city: 'Asuncion' }, { signature: 'Diego', trackOpens: true, trackClicks: true }, { base: 'https://lg.example', id: '00000000-0000-0000-0000-000000000001' });
     expect(m.subject).toBe('Hola Ana');
     expect(m.text).toBe('Hi Ana Perez at Inmo in Asuncion.\n\nSee https://casa-libre.com.py\n\nDiego');
-    expect(m.html).toContain('/api/connect/t/o/00000000-0000-0000-0000-000000000001.gif');
-    expect(m.html).toContain('/api/connect/t/c/');
+    expect(m.html).toContain('https://lg.example/t/o/00000000-0000-0000-0000-000000000001.gif');
+    expect(m.html).toContain('https://lg.example/t/c/');
     expect(`${m.text} ${m.html}`).not.toMatch(/unsubscribe|opt[- ]?out|darse de baja/i);
     expect(renderEmail({ subject: 's', body: 'b' }, {}, {}).html).not.toMatch(/<img/);
   });
@@ -463,7 +463,7 @@ describe('campaigns and the sender', () => {
     send: async (conn, msg) => { sent.push({ conn, msg }); return { id: `<m${sent.length}@x>`, via: conn.type }; },
     dns: async () => ({ checks: { spf: { ok: true }, dkim: { ok: true }, dmarc: { ok: true } } }),
     now: () => now,
-    publicUrl: '',
+    tracking: async () => ({ domains: { 'holacasalibre.com': { ok: true } } }),
   });
 
   it('sends nothing while the master switch is off (default)', async () => {
@@ -481,6 +481,9 @@ describe('campaigns and the sender', () => {
     expect(await tickWorkspace(wsA.uuid, deps(new Date('2027-01-04T15:00:00Z')))).toBe('sent 1');
     expect(sent[0].msg).toMatchObject({ from: 'gabriela@holacasalibre.com', to: ['ana@inmo.com.py'], subject: 'Hola Ana' });
     expect(sent[0].msg.text).not.toMatch(/unsubscribe/i);
+    // tracked by default, through the sending domain's own tracking address
+    expect(sent[0].msg.html).toMatch(/<img src="https:\/\/track\.holacasalibre\.com\/t\/o\/[0-9a-f-]{36}\.gif"/);
+    expect(sent[0].msg.html).not.toContain('lead-gen');
     const log = (await api('get', `/workspaces/${wsA.uuid}/send-log`)).body.entries;
     expect(log[0]).toMatchObject({ recipient: 'ana@inmo.com.py', status: 'delivered', step: 0 });
     const r = (await api('get', `/workspaces/${wsA.uuid}/campaigns/${campaignId}/recipients`)).body.recipients[0];
@@ -595,5 +598,95 @@ describe('send through Gmail (Gmail API, like Instantly)', () => {
     await settings.saveCreds(wsA.uuid, inbox, null);
     expect((await owner('delete', '/sending/gmail')).status).toBe(200);
     expect((await owner('get', '/sending')).body.gmail).toBeNull();
+  });
+});
+
+describe('open / click tracking through per-domain tracking addresses', () => {
+  let tr, store;
+  beforeAll(async () => {
+    tr = await import('../src/connect/sending/tracking.js');
+    store = await import('../src/connect/sending/store.js');
+  });
+  const pingFetch = (body, status = 200) => async (url) => ({ ok: status < 400, status, url, json: async () => body });
+
+  it('a tracking address counts only when it answers with this server\'s id', async () => {
+    expect(tr.trackingHostFor('MoreBorrowers.com')).toBe('track.moreborrowers.com');
+    expect((await tr.checkTrackingHost('moreborrowers.com', { fetchImpl: pingFetch({ id: tr.instanceId() }) })).ok).toBe(true);
+    expect((await tr.checkTrackingHost('moreborrowers.com', { fetchImpl: pingFetch({ id: 'someone-else' }) })).error).toMatch(/not from this Lead Gen server/);
+    expect((await tr.checkTrackingHost('moreborrowers.com', { fetchImpl: pingFetch({}, 404) })).error).toMatch(/AiroStack/);
+    const nx = async () => { const e = new Error('fetch failed'); e.cause = { code: 'ENOTFOUND' }; throw e; };
+    expect((await tr.checkTrackingHost('moreborrowers.com', { fetchImpl: nx })).error).toMatch(/No DNS record for track\.moreborrowers\.com.*CNAME "track"/);
+  });
+
+  it('stores check results and re-checks a failing address only after 10 minutes', async () => {
+    let calls = 0;
+    const f = async (...a) => { calls += 1; return pingFetch({ id: 'nope' })(...a); };
+    const t0 = Date.parse('2027-01-04T15:00:00Z');
+    const a = await tr.verifyTracking('ws-tr', ['lendergrowthhq.com'], { fetchImpl: f, now: t0 });
+    expect(a.domains['lendergrowthhq.com']).toMatchObject({ ok: false, host: 'track.lendergrowthhq.com' });
+    await tr.verifyTracking('ws-tr', ['lendergrowthhq.com'], { fetchImpl: f, now: t0 + 5 * 60e3 });
+    expect(calls).toBe(1);
+    const b = await tr.verifyTracking('ws-tr', ['lendergrowthhq.com'], { fetchImpl: pingFetch({ id: tr.instanceId() }), now: t0 + 11 * 60e3 });
+    expect(b.domains['lendergrowthhq.com'].ok).toBe(true);
+    expect(tr.trackingBase(b, 'Sarah@LenderGrowthHQ.com')).toBe('https://track.lendergrowthhq.com');
+    expect(tr.trackingBase(b, 'x@other.com')).toBeNull();
+  });
+
+  it('tracking is on by default, and an inbox may not send while its tracking address fails', () => {
+    expect(INBOX_DEFAULTS).toMatchObject({ trackOpens: true, trackClicks: true });
+    const base = { creds: { type: 'smtp' }, account: { status: { code: 1 }, warmup: { score: 100 } }, dns: { checks: { spf: { ok: true }, dkim: { ok: true }, dmarc: { ok: true } } }, master: true };
+    expect(eligibility({ ...base, tracking: { needed: true, ok: false, host: 'track.a.com', error: 'No DNS record' } }).blockers.join()).toMatch(/Tracking address track\.a\.com is not working yet: No DNS record/);
+    expect(eligibility({ ...base, tracking: { needed: true, ok: true, host: 'track.a.com' } }).canSend).toBe(true);
+    expect(eligibility({ ...base, tracking: { needed: false, ok: false, host: 'track.a.com' } }).canSend).toBe(true);
+  });
+
+  it('serves the ping and the pixel on tracking addresses; everything else there goes to the company site', async () => {
+    const ping = await request(app).get('/t/ping').set('Host', 'track.moreborrowers.com');
+    expect(ping.body).toEqual({ ok: true, app: 'lead-gen-tracking', id: tr.instanceId() });
+    const gif = await request(app).get('/t/o/00000000-0000-0000-0000-000000000000.gif').set('Host', 'track.moreborrowers.com');
+    expect(gif.status).toBe(200);
+    expect(gif.headers['content-type']).toMatch(/image\/gif/);
+    const home = await request(app).get('/').set('Host', 'track.moreborrowers.com');
+    expect(home.status).toBe(302);
+    expect(home.headers.location).toBe('https://moreborrowers.com/');
+    expect((await request(app).get('/api/health').set('Host', 'track.moreborrowers.com')).status).toBe(302);
+    expect((await request(app).get('/api/health')).status).toBe(200);
+  });
+
+  it('records the first open and the first click (a click also counts as an open); stats show rates', async () => {
+    const c = await store.createCampaign(wsA.uuid, { name: 'Track test', inboxes: ['gabriela@holacasalibre.com'], steps: [{ subject: 's', body: 'b' }] }, 'test').catch(() => null);
+    const campaignId = c?.id || null;
+    const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+    for (const id of ids) await store.insertLog({ id, workspace_uuid: wsA.uuid, campaign_id: campaignId, recipient: `${id.slice(0, 4)}@x.com`, inbox: 'gabriela@holacasalibre.com', step: 0, subject: 's', status: 'delivered', sent_at: new Date().toISOString() });
+    // HEAD (link scanners) is not counted
+    await request(app).head(`/t/c/${ids[0]}?u=${encodeURIComponent('https://casa-libre.com.py')}`).set('Host', 'track.holacasalibre.com');
+    await new Promise((r) => setTimeout(r, 30));
+    expect((await store.getLog(ids[0])).clicked_at).toBeFalsy();
+    const click = await request(app).get(`/t/c/${ids[0]}?u=${encodeURIComponent('https://casa-libre.com.py/x?a=1&b=2')}`).set('Host', 'track.holacasalibre.com');
+    expect(click.status).toBe(302);
+    expect(click.headers.location).toBe('https://casa-libre.com.py/x?a=1&b=2');
+    await request(app).get(`/t/o/${ids[1]}.gif`).set('Host', 'track.holacasalibre.com');
+    await new Promise((r) => setTimeout(r, 30));
+    const l0 = await store.getLog(ids[0]);
+    expect(l0).toMatchObject({ status: 'clicked' });
+    expect(l0.clicked_at).toBeTruthy();
+    expect(l0.opened_at).toBeTruthy();
+    expect((await store.getLog(ids[1])).status).toBe('opened');
+    expect((await request(app).get(`/t/c/${ids[0]}?u=javascript:alert(1)`)).status).toBe(400);
+    if (campaignId) {
+      const camp = (await request(app).get(`/api/workspaces/${wsA.uuid}/connect/audit`).set(auth(ownerA))).status; // owner still works
+      expect(camp).toBe(200);
+      const list = await store.listCampaigns(wsA.uuid);
+      const s = list.find((x) => x.id === campaignId).stats;
+      expect(s).toMatchObject({ delivered: 2, opened: 2, clicked: 1, openRate: 100, clickRate: 50 });
+    }
+  });
+
+  it('owner and API views list each sending domain with its DNS record', async () => {
+    const v = tr.trackingView('holacasalibre.com', null, { LEADGEN_PUBLIC_URL: 'https://lead-gen.apps.airosofts.com' });
+    expect(v).toMatchObject({ host: 'track.holacasalibre.com', ok: false, dns: { type: 'CNAME', name: 'track', value: 'lead-gen.apps.airosofts.com' } });
+    const res = await request(app).get(`/api/workspaces/${wsA.uuid}/connect/tracking`).set(auth(ownerA));
+    expect(res.status).toBe(200);
+    expect(res.body.domains.map((d) => d.host)).toContain('track.holacasalibre.com');
   });
 });

@@ -30,7 +30,7 @@ export const INBOX_DEFAULTS = {
   hoursFrom: '09:00', hoursTo: '17:00', timezone: 'America/New_York',
   minGapSec: 180, maxGapSec: 480,
   senderName: '', signature: '',
-  trackOpens: false, trackClicks: false,
+  trackOpens: true, trackClicks: true, // every email is tracked (owner, 2026-12-20); needs the domain's tracking address
 };
 export const DEFAULT_TEST_RECIPIENTS = ['omar@airosofts.com'];
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -107,7 +107,7 @@ export const gapMs = (s, rnd = Math.random) => Math.round((s.minGapSec + rnd() *
  * creds = its sending login (or null), account = shaped Instantly account (or null), dns = checkDomain result (or null),
  * stats = { sent7, bounced7, complaints7 }, master = workspace switch.
  */
-export function eligibility({ creds = null, account = null, dns = null, safety = SAFETY_DEFAULTS, stats = {}, master = false }) {
+export function eligibility({ creds = null, account = null, dns = null, safety = SAFETY_DEFAULTS, stats = {}, master = false, tracking = null }) {
   const blockers = [];
   const connected = Boolean(creds?.type) && !(creds.type === 'gmail' && !creds.clientEmail);
   if (!creds?.type) blockers.push('Not connected: no sending login for this inbox yet (it comes from the Google Workspace admin).');
@@ -121,6 +121,9 @@ export function eligibility({ creds = null, account = null, dns = null, safety =
     if (!dns) blockers.push('Domain not checked yet (SPF, DKIM, DMARC).');
     else for (const k of ['spf', 'dkim', 'dmarc']) if (!dns.checks?.[k]?.ok) blockers.push(`${k.toUpperCase()} is not passing: ${dns.checks?.[k]?.note || 'missing'}.`);
   }
+  // tracking = { needed, ok, host, error }: an inbox that tracks opens/clicks sends only once its domain's tracking
+  // address (track.<domain>) works, so links in the mail always match the sender's domain.
+  if (tracking?.needed && !tracking.ok) blockers.push(`Tracking address ${tracking.host} is not working yet: ${tracking.error || 'not checked yet'}`);
   const sent = stats.sent7 || 0;
   if (sent >= 20) {
     const b = ((stats.bounced7 || 0) / sent) * 100;

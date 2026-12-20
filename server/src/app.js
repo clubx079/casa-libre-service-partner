@@ -15,6 +15,7 @@ import { freeSearchAvailable } from './searchHelper.js';
 import { toCsv } from './csv.js';
 import { instantlyRouter } from './instantly/routes.js';
 import { connectApiRouter, connectOwnerRouter, trackingRouter } from './connect/routes.js';
+import { isTrackingHost } from './connect/sending/tracking.js';
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const caps = () => capabilities({ llmDisabledReason: llmState.disabledReason, freeSearch: freeSearchAvailable() });
@@ -110,6 +111,13 @@ export function createApp() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');
+  // Tracking addresses (track.<sending domain>, see connect/sending/tracking.js) answer only the tracking paths;
+  // anything else there goes to the company's own site, so the Lead Gen app is never shown on a customer domain.
+  app.use((req, res, next) => {
+    const host = String(req.hostname || '').toLowerCase();
+    if (!isTrackingHost(host) || req.path.startsWith('/t/') || req.path.startsWith('/api/connect/t/')) return next();
+    res.redirect(302, `https://${host.slice(host.indexOf('.') + 1)}/`);
+  });
   // Grok bot report for a lender run (public; auth = the run's one-time token, checked against its hash).
   // Registered before the 1 MB JSON parser: reports can be bigger.
   app.post('/api/lender/grok-report', express.json({ limit: '3mb' }), wrap(async (req, res) => {
@@ -666,6 +674,7 @@ export function createApp() {
   // Connected-apps API v1 for other apps (Casa-Libre admin, AiroLend): Bearer API key, scoped (src/connect).
   app.use('/api/connect/v1', connectApiRouter());
   app.use('/api/connect/t', trackingRouter());
+  app.use('/t', trackingRouter()); // short paths used on the tracking addresses
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 

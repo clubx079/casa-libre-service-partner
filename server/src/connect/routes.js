@@ -27,6 +27,7 @@ import {
 } from './sending/settings.js';
 import * as store from './sending/store.js';
 import { renderEmail } from './sending/render.js';
+import { getTracking, verifyTracking, trackingView, trackingBase, wantsTracking, trackingHostFor, domainOfInbox, instanceId } from './sending/tracking.js';
 import { tickState } from './sending/tick.js';
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -68,7 +69,7 @@ async function scopedAccounts(req, force = false) {
 
 async function sendingState(req, accounts) {
   const ws = req.ws.uuid;
-  const [s, creds] = await Promise.all([getSending(ws), getCreds(ws)]);
+  const [s, creds, tracking] = await Promise.all([getSending(ws), getCreds(ws), getTracking(ws)]);
   let stats = {};
   if (await tablesReady().catch(() => false)) {
     const now = new Date();
@@ -80,8 +81,10 @@ async function sendingState(req, accounts) {
   for (const email of emails) {
     const set = inboxSettings(s, email);
     const st = stats[email] || {};
-    const el = eligibility({ creds: creds[email], account: accounts.find((a) => a.email.toLowerCase() === email) || null, dns: dnsBy.get(domainOf(email)), safety: s.safety, stats: st, master: s.master.enabled });
-    inboxes[email] = { settings: set, ...el, via: creds[email]?.type || null, sentToday: st.sentToday || 0, todayLimit: todayLimit(set, st.firstDay, zonedNow(new Date(), set.timezone).day) };
+    const tr = tracking.domains[domainOf(email)];
+    const track = { needed: wantsTracking(set), ok: Boolean(tr?.ok), host: trackingHostFor(domainOf(email)), error: tr?.error || null };
+    const el = eligibility({ creds: creds[email], account: accounts.find((a) => a.email.toLowerCase() === email) || null, dns: dnsBy.get(domainOf(email)), safety: s.safety, stats: st, master: s.master.enabled, tracking: track });
+    inboxes[email] = { settings: set, ...el, via: creds[email]?.type || null, tracking: { host: track.host, ok: track.ok, opens: Boolean(set.trackOpens), clicks: Boolean(set.trackClicks) }, sentToday: st.sentToday || 0, todayLimit: todayLimit(set, st.firstDay, zonedNow(new Date(), set.timezone).day) };
   }
   return { s, inboxes };
 }
@@ -502,12 +505,37 @@ export function connectApiRouter() {
     const conn = mailerConnection((await getCreds(req.ws.uuid))[inbox]);
     if (!conn) throw fail(409, 'Not connected: this inbox has no sending login yet.', 'not_connected');
     const set = inboxSettings(s, inbox);
-    const msg = renderEmail({ subject: req.body?.subject || 'Test from Lead Gen', body: req.body?.body || `This is a test email from ${inbox}, sent by the Lead Gen sending system.` }, { name: 'Test' }, { ...set, trackOpens: false, trackClicks: false });
+    // { "track": true }: the test is tracked like a campaign email (needs the domain's working tracking address);
+    // its opens/clicks show on the test's send log row and never count in campaign stats.
+    const track = req.body?.track === true;
+    const logId = (await import('node:crypto')).randomUUID();
+    let base = null;
+    if (track) {
+      const t = await verifyTracking(req.ws.uuid, [domainOfInbox(inbox)]);
+      base = trackingBase(t, inbox);
+      if (!base) throw fail(409, `Tracking address ${trackingHostFor(domainOfInbox(inbox))} is not working yet: ${t.domains[domainOfInbox(inbox)]?.error || 'not checked'}`, 'tracking_not_ready');
+    }
+    const msg = renderEmail({ subject: req.body?.subject || 'Test from Lead Gen', body: req.body?.body || `This is a test email from ${inbox}, sent by the Lead Gen sending system.` }, { name: 'Test' }, track ? { ...set, trackOpens: true, trackClicks: true } : { ...set, trackOpens: false, trackClicks: false }, { base, id: logId });
     const { sendMail } = await import('../mailer/index.js');
     const r2 = await sendMail(conn, { from: inbox, fromName: set.senderName || undefined, to: [to], subject: msg.subject, text: msg.text, html: msg.html });
-    if (await tablesReady().catch(() => false)) await store.insertLog({ workspace_uuid: req.ws.uuid, recipient: to, inbox, subject: msg.subject, status: 'test', test: true, message_id: r2?.id || null, sent_at: new Date().toISOString() });
+    if (await tablesReady().catch(() => false)) await store.insertLog({ id: logId, workspace_uuid: req.ws.uuid, recipient: to, inbox, subject: msg.subject, status: 'test', test: true, message_id: r2?.id || null, sent_at: new Date().toISOString() });
     emit(req.ws.uuid, 'send.result', { email: inbox, recipient: to, status: 'test' });
-    res.json({ ok: true, id: r2?.id || null, via: r2?.via || null });
+    res.json({ ok: true, id: r2?.id || null, via: r2?.via || null, logId, tracked: Boolean(base) });
+  }));
+
+  // ----- tracking addresses (track.<domain>, one per sending domain) -----
+  const sendingDomains = async (req) => {
+    const [s, creds] = await Promise.all([getSending(req.ws.uuid), getCreds(req.ws.uuid)]);
+    return [...new Set([...Object.keys(creds), ...Object.keys(s.inboxes)].filter((e) => inboxAllowed(req.key, e)).map(domainOfInbox).filter(Boolean))].sort();
+  };
+  w.get('/tracking', wrap(async (req, res) => {
+    const [domains, t] = await Promise.all([sendingDomains(req), getTracking(req.ws.uuid)]);
+    res.json({ domains: domains.map((d) => trackingView(d, t.domains[d])) });
+  }));
+  w.post('/tracking/check', need('campaigns'), wrap(async (req, res) => {
+    const domains = await sendingDomains(req);
+    const t = await verifyTracking(req.ws.uuid, domains, { force: true, by: `api:${req.key.name}` });
+    res.json({ domains: domains.map((d) => trackingView(d, t.domains[d])) });
   }));
 
   // ----- do-not-contact -----
@@ -575,26 +603,35 @@ export function connectApiRouter() {
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 export function trackingRouter() {
   const r = express.Router();
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  // First open / first click only (unique rates). A click also counts as an open (images may be blocked).
+  // Test sends are marked too; campaign stats skip them. The log row is written right after Google accepts the
+  // email, so an instant open can come first: look once more after 5 s.
   const mark = async (id, field, status) => {
     if (!/^[0-9a-f-]{36}$/.test(id) || !(await tablesReady().catch(() => false))) return null;
-    const log = await store.getLog(id).catch(() => null);
-    if (!log || log.test) return log;
-    if (!log[field]) {
-      const keep = ['replied', 'bounced'].includes(log.status) || (status === 'opened' && log.status === 'clicked');
-      await store.patchLog(id, { [field]: new Date().toISOString(), ...(keep ? {} : { status }) }).catch(() => {});
-      emit(log.workspace_uuid, 'send.result', { id, email: log.inbox, recipient: log.recipient, status, campaignId: log.campaign_id });
-    }
+    let log = await store.getLog(id).catch(() => null);
+    if (!log) { await sleep(5000); log = await store.getLog(id).catch(() => null); }
+    if (!log) return null;
+    const set = {};
+    if (!log[field]) set[field] = new Date().toISOString();
+    if (field === 'clicked_at' && !log.opened_at) set.opened_at = set[field];
+    if (!Object.keys(set).length) return log;
+    const keep = log.test || ['replied', 'bounced'].includes(log.status) || (status === 'opened' && log.status === 'clicked');
+    await store.patchLog(id, { ...set, ...(keep ? {} : { status }) }).catch(() => {});
+    if (!log[field]) emit(log.workspace_uuid, 'send.result', { id, email: log.inbox, recipient: log.recipient, status, campaignId: log.campaign_id, test: Boolean(log.test) });
     return log;
   };
+  // A tracking address proves it reaches this server (see sending/tracking.js).
+  r.get('/ping', (_req, res) => res.set('cache-control', 'no-store').json({ ok: true, app: 'lead-gen-tracking', id: instanceId() }));
   r.get('/o/:id.gif', wrap(async (req, res) => {
-    mark(req.params.id, 'opened_at', 'opened').catch(() => {});
-    res.set({ 'content-type': 'image/gif', 'cache-control': 'no-store' }).send(GIF);
+    if (req.method === 'GET') mark(req.params.id, 'opened_at', 'opened').catch(() => {});
+    res.set({ 'content-type': 'image/gif', 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache' }).send(GIF);
   }));
   r.get('/c/:id', wrap(async (req, res) => {
     const u = String(req.query.u || '');
     if (!/^https?:\/\//i.test(u)) return res.status(400).send('Bad link');
-    mark(req.params.id, 'clicked_at', 'clicked').catch(() => {});
-    res.redirect(302, u);
+    if (req.method === 'GET') mark(req.params.id, 'clicked_at', 'clicked').catch(() => {});
+    res.set('cache-control', 'no-store').redirect(302, u);
   }));
   return r;
 }
@@ -678,6 +715,14 @@ export function connectOwnerRouter() {
       }
       res.json({ results });
     } catch (e) { err(res, e); }
+  }));
+  // Tracking addresses (track.<domain>) of the workspace's sending domains, with the DNS record to add.
+  const ownerDomains = async (ws) => { const [s, c] = await Promise.all([getSending(ws), getCreds(ws)]); return [...new Set([...Object.keys(c), ...Object.keys(s.inboxes)].map(domainOfInbox).filter(Boolean))].sort(); };
+  r.get('/tracking', wrap(async (req, res) => {
+    try { const [d, t] = await Promise.all([ownerDomains(req.workspace.uuid), getTracking(req.workspace.uuid)]); res.json({ domains: d.map((x) => trackingView(x, t.domains[x])) }); } catch (e) { err(res, e); }
+  }));
+  r.post('/tracking/check', wrap(async (req, res) => {
+    try { const d = await ownerDomains(req.workspace.uuid); const t = await verifyTracking(req.workspace.uuid, d, { force: true, by: req.who.email || 'admin' }); res.json({ domains: d.map((x) => trackingView(x, t.domains[x])) }); } catch (e) { err(res, e); }
   }));
   r.put('/sending/master', requireOwner, wrap(async (req, res) => {
     try {

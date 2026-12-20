@@ -1,5 +1,6 @@
 // Campaigns, recipients and the send log (tables of sql/011_connect_and_sending.sql). Every function throws the
 // needs_db_setup error while the tables are missing.
+import { rates } from './tracking.js';
 import crypto from 'node:crypto';
 import { rest, requireTables, q, inList, page, pageOut, since, ConnectError } from '../db.js';
 
@@ -49,6 +50,7 @@ async function statsFor(ids) {
     if (l.replied_at) s.replied += 1;
     if (l.bounced_at || l.status === 'bounced') s.bounced += 1;
   }
+  for (const s of res.values()) Object.assign(s, rates(s));
   return res;
 }
 

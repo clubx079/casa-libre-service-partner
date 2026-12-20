@@ -78,6 +78,8 @@ export function workspaceApi(uuid, token) {
     saveGmailAccount: (serviceAccount) => r('/connect/sending/gmail', { method: 'PUT', body: { serviceAccount } }),
     removeGmailAccount: () => r('/connect/sending/gmail', { method: 'DELETE' }),
     checkGmail: (inboxes) => r('/connect/sending/gmail/check', { method: 'POST', body: { inboxes } }),
+    trackingAddresses: () => r('/connect/tracking'),
+    checkTracking: () => r('/connect/tracking/check', { method: 'POST' }),
     jobs: () => r('/jobs'),
     job: (id) => r(`/jobs/${id}`),
     leads: (id) => r(`/jobs/${id}/leads`),

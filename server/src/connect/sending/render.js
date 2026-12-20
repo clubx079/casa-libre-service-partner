@@ -11,7 +11,7 @@ export const merge = (text, values) => String(text || '').replace(/\{\{\s*(name|
 
 /**
  * step { subject, body }, recipient { name, company, city }, settings { signature, trackOpens, trackClicks },
- * tracking { base, id } (base = public URL of this server; without it nothing is tracked).
+ * tracking { base, id } (base = the sending domain's tracking address, https://track.<domain>; without it nothing is tracked).
  * Returns { subject, text, html }.
  */
 export function renderEmail(step, recipient, settings = {}, tracking = {}) {
@@ -21,9 +21,9 @@ export function renderEmail(step, recipient, settings = {}, tracking = {}) {
   const signature = String(settings.signature || '').trim();
   const text = signature ? `${body}\n\n${signature}` : body;
   const base = tracking.base ? String(tracking.base).replace(/\/+$/, '') : null;
-  const link = (url) => (base && settings.trackClicks && tracking.id ? `${base}/api/connect/t/c/${tracking.id}?u=${encodeURIComponent(url)}` : url);
+  const link = (url) => (base && settings.trackClicks && tracking.id ? `${base}/t/c/${tracking.id}?u=${encodeURIComponent(url)}` : url);
   const para = (block) => `<p>${esc(block).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${esc(link(u.replace(/&amp;/g, '&')))}">${u}</a>`).replace(/\n/g, '<br>')}</p>`;
   let html = text.split(/\n{2,}/).map(para).join('\n');
-  if (base && settings.trackOpens && tracking.id) html += `\n<img src="${base}/api/connect/t/o/${tracking.id}.gif" width="1" height="1" alt="" style="display:none">`;
+  if (base && settings.trackOpens && tracking.id) html += `\n<img src="${base}/t/o/${tracking.id}.gif" width="1" height="1" alt="" style="display:none">`;
   return { subject, text, html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">${html}</div>` };
 }
