@@ -173,14 +173,14 @@ function SendingCard({ api, canEdit }) {
         </div>
         <div className="rounded-[12px] border border-line p-3">
           <p className="mb-1 text-[12px] font-semibold">Open and click tracking addresses</p>
-          <p className="mb-2 text-[11px] text-muted">Every email is tracked (opens and clicks) through its own domain's address, track.&lt;domain&gt;, like Instantly's custom tracking domains, so the links in the mail match the sender. For each domain: add the DNS record below (DNS only, grey cloud), then add the address to the Lead Gen app's domains in AiroStack. An inbox that tracks does not send until its address passes the check.</p>
+          <p className="mb-2 text-[11px] text-muted">Every email is tracked (opens and clicks) through its own domain's address, track.&lt;domain&gt;, like Instantly's custom tracking domains, so the links in the mail match the sender. For each domain: in AiroBase open Lead Gen, Settings, Custom domain, add the address, then add the 2 DNS records AiroBase shows (TXT + A, DNS only, grey cloud). An inbox that tracks does not send until its address passes the check.</p>
           {track?.length ? (
             <ul className="space-y-1.5 text-[12.5px]">
               {track.map((t) => (
                 <li key={t.domain} className="flex flex-wrap items-center gap-2">
                   <span className="font-mono">{t.host}</span>
                   {t.ok ? <Badge tone="ok">Working</Badge> : <Badge tone="warn">Not working yet</Badge>}
-                  <span className="text-[11px] text-muted">DNS: {t.dns.type} <span className="font-mono">{t.dns.name}</span> → <span className="font-mono">{t.dns.value || 'the Lead Gen host'}</span></span>
+                  
                   {!t.ok && t.error && <span className="w-full text-[11px] text-bad">{t.error}</span>}
                   {t.checkedAt && <span className="text-[11px] text-muted">checked {dateTime(t.checkedAt)}</span>}
                 </li>

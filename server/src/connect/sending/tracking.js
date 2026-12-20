@@ -1,7 +1,8 @@
 // Per-domain tracking addresses (like Instantly's custom tracking domains).
 //
-// Every sending domain gets its own tracking address: track.<domain> (a DNS record the owner adds, pointing at this
-// server, plus the host added to the app in AiroStack). Open pixels and click links in an email use the tracking
+// Every sending domain gets its own tracking address: track.<domain>. Setup: add the host to the Lead Gen service in
+// AiroBase (Settings > Public networking > Custom domain) and add the two DNS records AiroBase shows (TXT
+// _airostack-challenge.track + A track -> the server IP, DNS only); AiroBase then issues the HTTPS certificate. Open pixels and click links in an email use the tracking
 // address of the domain the email is sent from, so the links in the mail match the sender's domain instead of
 // pointing at lead-gen.apps.airosofts.com (spam filters dislike that mismatch).
 //
@@ -46,7 +47,7 @@ export function trackingView(domain, row = null, env = process.env) {
   const host = trackingHostFor(domain);
   return {
     domain: lower(domain), host, ok: Boolean(row?.ok), checkedAt: row?.checkedAt || null, verifiedAt: row?.verifiedAt || null, error: row?.ok ? null : (row?.error || null),
-    dns: { type: 'CNAME', name: TRACK_SUB, value: trackingTarget(env), proxy: 'DNS only (grey cloud)' },
+    dns: { type: 'A', name: TRACK_SUB, value: 'the IP AiroBase shows', proxy: 'DNS only (grey cloud)', setup: `In AiroBase: Lead Gen > Settings > Custom domain > ${host}, then add the 2 DNS records it shows (TXT + A, DNS only).` },
   };
 }
 
@@ -55,14 +56,14 @@ export async function checkTrackingHost(domain, { fetchImpl = fetch, timeoutMs =
   const host = trackingHostFor(domain);
   try {
     const r = await fetchImpl(`https://${host}/t/ping`, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json' } });
-    if (!r.ok) return { ok: false, error: `https://${host} answered ${r.status}. Add ${host} to the Lead Gen app's domains in AiroStack.` };
+    if (!r.ok) return { ok: false, error: `https://${host} answered ${r.status}. Add ${host} in AiroBase: Lead Gen > Settings > Custom domain.` };
     const b = await r.json().catch(() => null);
-    if (b?.id !== id) return { ok: false, error: `https://${host} answers, but not from this Lead Gen server. Point the DNS record at ${trackingTarget() || 'the Lead Gen host'}.` };
+    if (b?.id !== id) return { ok: false, error: `https://${host} answers, but not from this Lead Gen server. Use the A record AiroBase shows for ${host}.` };
     return { ok: true, error: null };
   } catch (e) {
     const m = String(e?.cause?.code || e?.code || e?.message || e);
-    if (/ENOTFOUND|EAI_AGAIN/i.test(m)) return { ok: false, error: `No DNS record for ${host} yet. Add a CNAME "${TRACK_SUB}" pointing at ${trackingTarget() || 'the Lead Gen host'} (DNS only).` };
-    if (/CERT|SSL|TLS|self.signed|altname/i.test(m)) return { ok: false, error: `${host} has no valid HTTPS certificate yet. Add ${host} to the Lead Gen app's domains in AiroStack (it issues the certificate).` };
+    if (/ENOTFOUND|EAI_AGAIN/i.test(m)) return { ok: false, error: `No DNS record for ${host} yet. Add ${host} in AiroBase (Lead Gen > Settings > Custom domain) and the 2 DNS records it shows (TXT + A, DNS only).` };
+    if (/CERT|SSL|TLS|self.signed|altname/i.test(m)) return { ok: false, error: `${host} has no valid HTTPS certificate yet. Add ${host} in AiroBase (Lead Gen > Settings > Custom domain); it issues the certificate once the DNS records resolve.` };
     if (/abort|timeout/i.test(m)) return { ok: false, error: `${host} did not answer in time.` };
     return { ok: false, error: `${host} could not be reached (${m.slice(0, 120)}).` };
   }

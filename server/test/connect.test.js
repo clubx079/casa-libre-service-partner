@@ -613,9 +613,9 @@ describe('open / click tracking through per-domain tracking addresses', () => {
     expect(tr.trackingHostFor('MoreBorrowers.com')).toBe('track.moreborrowers.com');
     expect((await tr.checkTrackingHost('moreborrowers.com', { fetchImpl: pingFetch({ id: tr.instanceId() }) })).ok).toBe(true);
     expect((await tr.checkTrackingHost('moreborrowers.com', { fetchImpl: pingFetch({ id: 'someone-else' }) })).error).toMatch(/not from this Lead Gen server/);
-    expect((await tr.checkTrackingHost('moreborrowers.com', { fetchImpl: pingFetch({}, 404) })).error).toMatch(/AiroStack/);
+    expect((await tr.checkTrackingHost('moreborrowers.com', { fetchImpl: pingFetch({}, 404) })).error).toMatch(/AiroBase/);
     const nx = async () => { const e = new Error('fetch failed'); e.cause = { code: 'ENOTFOUND' }; throw e; };
-    expect((await tr.checkTrackingHost('moreborrowers.com', { fetchImpl: nx })).error).toMatch(/No DNS record for track\.moreborrowers\.com.*CNAME "track"/);
+    expect((await tr.checkTrackingHost('moreborrowers.com', { fetchImpl: nx })).error).toMatch(/No DNS record for track\.moreborrowers\.com.*Custom domain.*TXT \+ A/);
   });
 
   it('stores check results and re-checks a failing address only after 10 minutes', async () => {
@@ -684,7 +684,7 @@ describe('open / click tracking through per-domain tracking addresses', () => {
 
   it('owner and API views list each sending domain with its DNS record', async () => {
     const v = tr.trackingView('holacasalibre.com', null, { LEADGEN_PUBLIC_URL: 'https://lead-gen.apps.airosofts.com' });
-    expect(v).toMatchObject({ host: 'track.holacasalibre.com', ok: false, dns: { type: 'CNAME', name: 'track', value: 'lead-gen.apps.airosofts.com' } });
+    expect(v).toMatchObject({ host: 'track.holacasalibre.com', ok: false, dns: { type: 'A', name: 'track' } });
     const res = await request(app).get(`/api/workspaces/${wsA.uuid}/connect/tracking`).set(auth(ownerA));
     expect(res.status).toBe(200);
     expect(res.body.domains.map((d) => d.host)).toContain('track.holacasalibre.com');
