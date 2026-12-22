@@ -107,12 +107,12 @@ export const gapMs = (s, rnd = Math.random) => Math.round((s.minGapSec + rnd() *
  * creds = its sending login (or null), account = shaped Instantly account (or null), dns = checkDomain result (or null),
  * stats = { sent7, bounced7, complaints7 }, master = workspace switch.
  */
-export function eligibility({ creds = null, account = null, dns = null, safety = SAFETY_DEFAULTS, stats = {}, master = false, tracking = null }) {
+export function eligibility({ creds = null, account = null, dns = null, safety = SAFETY_DEFAULTS, stats = {}, master = false, masterWhy = null, tracking = null }) {
   const blockers = [];
   const connected = Boolean(creds?.type) && !(creds.type === 'gmail' && !creds.clientEmail);
   if (!creds?.type) blockers.push('Not connected: no sending login for this inbox yet (it comes from the Google Workspace admin).');
   else if (!connected) blockers.push('Not connected: set to send through Gmail, but the workspace has no Google service account yet.');
-  if (!master) blockers.push('Sending is switched off for this workspace (master switch).');
+  if (!master) blockers.push(masterWhy || 'Sending is switched off for this workspace (master switch).');
   const score = account?.warmup?.score;
   if (score == null) blockers.push('No warm-up health score yet.');
   else if (score < safety.minHealth) blockers.push(`Warm-up health ${score}% is below ${safety.minHealth}%.`);
@@ -148,7 +148,8 @@ const k = { sending: (ws) => `connect:sending:${ws}`, creds: (ws) => `connect:cr
 export async function getSending(ws) {
   const v = (await kvGet(k.sending(ws))) || {};
   return {
-    master: { enabled: Boolean(v.master?.enabled), updatedAt: v.master?.updatedAt || null, updatedBy: v.master?.updatedBy || null },
+    // domains: null = the whole workspace; a list = only these sending domains are switched on.
+    master: { enabled: Boolean(v.master?.enabled), domains: Array.isArray(v.master?.domains) && v.master.domains.length ? v.master.domains : null, updatedAt: v.master?.updatedAt || null, updatedBy: v.master?.updatedBy || null },
     safety: { ...SAFETY_DEFAULTS, ...(v.safety || {}), requireDns: true },
     defaults: { ...INBOX_DEFAULTS, ...(v.defaults || {}) },
     inboxes: v.inboxes || {},
@@ -157,6 +158,25 @@ export async function getSending(ws) {
   };
 }
 export const inboxSettings = (s, email) => ({ ...s.defaults, ...(s.inboxes?.[String(email).toLowerCase()] || {}) });
+
+const DOMAIN = /^([a-z0-9-]+\.)+[a-z]{2,}$/;
+const domainOfEmail = (e) => String(e || '').split('@')[1]?.toLowerCase() || '';
+/** A clean list of domains, or null when any entry is not a domain (or the list is empty). */
+export function cleanDomains(list) {
+  const out = [...new Set((Array.isArray(list) ? list : [list]).map((d) => String(d || '').trim().toLowerCase()).filter(Boolean))];
+  return out.length && out.every((d) => DOMAIN.test(d)) ? out.sort() : null;
+}
+/** Is the Sending switch on for this inbox? (On for the whole workspace, or for the inbox's domain.) */
+export function masterOn(s, inbox) {
+  if (!s.master?.enabled) return false;
+  return !s.master.domains || s.master.domains.includes(domainOfEmail(inbox));
+}
+/** Why the switch keeps this inbox from sending, or null when it does not. */
+export function masterNote(s, inbox) {
+  if (masterOn(s, inbox)) return null;
+  if (!s.master?.enabled) return 'Sending is switched off for this workspace (master switch).';
+  return `Sending is switched on only for ${s.master.domains.join(', ')}, not for ${domainOfEmail(inbox)}.`;
+}
 
 async function store(ws, s, by) {
   const { master, safety, defaults, inboxes, testRecipients } = s;
@@ -185,9 +205,25 @@ export async function saveSending(ws, input = {}, { by = null, allowedInbox = ()
   return getSending(ws);
 }
 
-export async function setMaster(ws, enabled, by = null) {
+/**
+ * The Sending switch. Without `domains` it switches the whole workspace on or off (as before). With `domains`
+ * (already cleaned, see cleanDomains) it switches only those sending domains on or off and leaves the others as
+ * they are: e.g. on for the Casa-Libre domains while the lending inboxes stay off.
+ */
+export async function setMaster(ws, enabled, by = null, { domains } = {}) {
   const s = await getSending(ws);
-  s.master = { enabled: Boolean(enabled), updatedAt: new Date().toISOString(), updatedBy: by };
+  let next = { enabled: Boolean(enabled), domains: null };
+  if (domains) {
+    const cur = !s.master.enabled ? [] : s.master.domains; // null = every domain is on
+    let list;
+    if (enabled) list = cur === null ? null : [...new Set([...cur, ...domains])];
+    else {
+      const all = cur !== null ? cur : [...new Set([...Object.keys(s.inboxes || {}), ...Object.keys(await rawCreds(ws))].map(domainOfEmail).filter(Boolean))];
+      list = all.filter((d) => !domains.includes(d));
+    }
+    next = list === null ? { enabled: true, domains: null } : list.length ? { enabled: true, domains: list.sort() } : { enabled: false, domains: null };
+  }
+  s.master = { ...next, updatedAt: new Date().toISOString(), updatedBy: by };
   await store(ws, s, by);
   return getSending(ws);
 }

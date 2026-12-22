@@ -8,7 +8,7 @@
 import { localSafe } from '../../localSafe.js';
 import { tablesReady } from '../db.js';
 import { emit } from '../bus.js';
-import { getSending, inboxSettings, getCreds, mailerConnection, getDnc, onDnc, eligibility, inWindow, todayLimit, gapMs, zonedNow, getForwarding } from './settings.js';
+import { getSending, inboxSettings, getCreds, mailerConnection, getDnc, onDnc, eligibility, inWindow, todayLimit, gapMs, zonedNow, getForwarding, masterOn } from './settings.js';
 import { renderEmail } from './render.js';
 import { verifyTracking, getTracking, trackingBase, wantsTracking, trackingHostFor, domainOfInbox } from './tracking.js';
 import * as store from './store.js';
@@ -67,15 +67,31 @@ async function checkReplies(ws, s, deps, nowIso) {
   }
 }
 
-/** Forward a reply to the addresses of the first matching active forwarding rule (needs the inbox's login). */
-async function forwardReply(ws, s, deps, inbox, m) {
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/**
+ * Forward a reply to the addresses of the first matching active forwarding rule (needs the inbox's login).
+ * Subject "Campaign reply from <lead>: <their subject>", Reply-To = the lead, so answering the forward from the team
+ * inbox (e.g. info@) goes straight to the lead, not back to the sending inbox.
+ */
+export async function forwardReply(ws, s, deps, inbox, m) {
   const { rules } = await getForwarding(ws);
   const d = inbox.split('@')[1];
   const rule = rules.find((r) => r.active && (r.match.type === 'all' || (r.match.type === 'domain' && r.match.value === d) || (r.match.type === 'inbox' && r.match.value === inbox)));
-  if (!rule) return;
+  if (!rule) return false;
   const conn = mailerConnection((await getCreds(ws))[inbox]);
-  if (!conn) return;
-  await deps.send(conn, { from: inbox, to: rule.to, subject: `Fwd: ${m.subject || '(no subject)'}`, text: `Reply from ${fromAddress(m)} to ${inbox}:\n\n${m.body?.text || m.content_preview || ''}`, html: m.body?.html || undefined });
+  if (!conn) return false;
+  const lead = fromAddress(m);
+  const head = `Campaign reply from ${lead} to ${inbox}. Reply to this email to answer ${lead} directly.`;
+  const text = m.body?.text || m.content_preview || '';
+  await deps.send(conn, {
+    from: inbox, fromName: inboxSettings(s, inbox).senderName || undefined, to: rule.to, replyTo: lead,
+    subject: `Campaign reply from ${lead}: ${m.subject || '(no subject)'}`,
+    text: `${head}\n\n${text}`,
+    html: `<p style="font:14px Arial,sans-serif;color:#555">${esc(head)}</p><hr>${m.body?.html || `<pre style="font:14px Arial,sans-serif;white-space:pre-wrap">${esc(text)}</pre>`}`,
+    headers: { 'X-Campaign-Reply': lead },
+  });
+  return true;
 }
 
 /** One workspace. Returns a short word of what happened (tests, logs). */
@@ -100,6 +116,7 @@ export async function tickWorkspace(ws, deps) {
     return { needed: wantsTracking(set), ok: Boolean(row?.ok), host: trackingHostFor(d), error: row?.error || null };
   };
   const ready = async (inbox) => {
+    if (!masterOn(s, inbox)) return null; // the switch may be on for some domains only
     const set = inboxSettings(s, inbox);
     const d = inbox.split('@')[1];
     if (!dnsCache.has(d)) dnsCache.set(d, await deps.dns(d).catch(() => null));

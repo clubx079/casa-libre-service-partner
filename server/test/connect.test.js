@@ -503,6 +503,54 @@ describe('campaigns and the sender', () => {
     expect(log.status).toBe('replied');
     const r = (await api('get', `/workspaces/${wsA.uuid}/campaigns/${campaignId}/recipients`)).body.recipients[0];
     expect(r.status).toBe('replied');
+    // the reply is forwarded to the team (rule: holacasalibre.com -> info@casa-libre.com), answerable straight to the lead
+    const fwd = sent.find((x) => /^Campaign reply/.test(x.msg.subject));
+    expect(fwd.msg).toMatchObject({ from: 'gabriela@holacasalibre.com', to: ['info@casa-libre.com'], replyTo: 'ana@inmo.com.py', subject: 'Campaign reply from ana@inmo.com.py: Re: Hola' });
+    expect(fwd.msg.text).toMatch(/interested/);
+    expect(fwd.msg.html).toMatch(/Campaign reply from ana@inmo\.com\.py to gabriela@holacasalibre\.com/);
+    expect(fwd.msg.headers['X-Campaign-Reply']).toBe('ana@inmo.com.py');
+    // a second look at the same mail does not forward it again
+    const n = sent.length;
+    await tickWorkspace(wsA.uuid, d);
+    expect(sent).toHaveLength(n);
+    await setMaster(wsA.uuid, false, 'test');
+  });
+
+  it('the switch can be on for some domains only (e.g. Casa-Libre on, lending off)', async () => {
+    const st = await import('../src/connect/sending/settings.js');
+    await setMaster(wsA.uuid, true, 'test', { domains: ['casalibreinmuebles.com'] });
+    let s = await st.getSending(wsA.uuid);
+    expect(s.master).toMatchObject({ enabled: true, domains: ['casalibreinmuebles.com'] });
+    expect(st.masterOn(s, 'camila@casalibreinmuebles.com')).toBe(true);
+    expect(st.masterOn(s, 'gabriela@holacasalibre.com')).toBe(false);
+    expect(st.masterNote(s, 'ryan@moreborrowers.com')).toMatch(/only for casalibreinmuebles\.com, not for moreborrowers\.com/);
+    expect(st.eligibility({ creds: { type: 'smtp' }, account: { status: { code: 1 }, warmup: { score: 100 } }, dns: { checks: { spf: { ok: true }, dkim: { ok: true }, dmarc: { ok: true } } }, master: st.masterOn(s, 'ryan@moreborrowers.com'), masterWhy: st.masterNote(s, 'ryan@moreborrowers.com') }).blockers.join()).toMatch(/only for casalibreinmuebles/);
+
+    // a queued campaign on holacasalibre.com waits while only casalibreinmuebles.com is on
+    const c = await api('post', `/workspaces/${wsA.uuid}/campaigns`).send({ name: 'Domains test', inboxes: ['gabriela@holacasalibre.com'], steps: [{ subject: 'Hola {{first_name}}', body: 'Hi' }] });
+    await api('post', `/workspaces/${wsA.uuid}/campaigns/${c.body.id}/audience`).send({ recipients: [{ email: 'luis@obra.com.py', name: 'Luis Gomez' }] });
+    await api('post', `/workspaces/${wsA.uuid}/campaigns/${c.body.id}/start`);
+    _resetTick();
+    const n = sent.length;
+    expect(await tickWorkspace(wsA.uuid, deps(new Date('2027-01-06T15:00:00Z')))).toBe('waiting');
+    expect(sent).toHaveLength(n);
+    // switching holacasalibre.com on as well lets it send
+    await setMaster(wsA.uuid, true, 'test', { domains: ['holacasalibre.com'] });
+    expect((await st.getSending(wsA.uuid)).master.domains).toEqual(['casalibreinmuebles.com', 'holacasalibre.com']);
+    expect(await tickWorkspace(wsA.uuid, deps(new Date('2027-01-06T15:00:00Z')))).toBe('sent 1');
+    expect(sent.at(-1).msg.to).toEqual(['luis@obra.com.py']);
+    // off for both = the whole switch is off
+    await setMaster(wsA.uuid, false, 'test', { domains: ['casalibreinmuebles.com', 'holacasalibre.com'] });
+    expect((await st.getSending(wsA.uuid)).master).toMatchObject({ enabled: false, domains: null });
+    // whole workspace on, then one domain off: the others stay on
+    await setMaster(wsA.uuid, true, 'test');
+    await setMaster(wsA.uuid, false, 'test', { domains: ['moreborrowers.com'] });
+    s = await st.getSending(wsA.uuid);
+    expect(s.master.enabled).toBe(true);
+    expect(s.master.domains).toContain('holacasalibre.com');
+    expect(s.master.domains).not.toContain('moreborrowers.com');
+    expect(st.cleanDomains(['Holacasalibre.com ', 'holacasalibre.com'])).toEqual(['holacasalibre.com']);
+    expect(st.cleanDomains(['not a domain'])).toBe(null);
     await setMaster(wsA.uuid, false, 'test');
   });
 });

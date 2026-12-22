@@ -23,7 +23,7 @@ import { paidRaiseProblem, scheduleRaiseProblem } from './guards.js';
 import { ConnectError, tablesReady, page, pageOut, since, SETUP_MESSAGE, connectDbConfigured } from './db.js';
 import {
   getSending, saveSending, setMaster, inboxSettings, getCreds, saveCreds, publicCreds, mailerConnection, getDnc, changeDnc, onDnc, getGmailAccount, saveGmailAccount,
-  getForwarding, saveForwarding, eligibility, todayLimit, zonedNow,
+  getForwarding, saveForwarding, eligibility, todayLimit, zonedNow, masterOn, masterNote, cleanDomains,
 } from './sending/settings.js';
 import * as store from './sending/store.js';
 import { renderEmail } from './sending/render.js';
@@ -83,7 +83,7 @@ async function sendingState(req, accounts) {
     const st = stats[email] || {};
     const tr = tracking.domains[domainOf(email)];
     const track = { needed: wantsTracking(set), ok: Boolean(tr?.ok), host: trackingHostFor(domainOf(email)), error: tr?.error || null };
-    const el = eligibility({ creds: creds[email], account: accounts.find((a) => a.email.toLowerCase() === email) || null, dns: dnsBy.get(domainOf(email)), safety: s.safety, stats: st, master: s.master.enabled, tracking: track });
+    const el = eligibility({ creds: creds[email], account: accounts.find((a) => a.email.toLowerCase() === email) || null, dns: dnsBy.get(domainOf(email)), safety: s.safety, stats: st, master: masterOn(s, email), masterWhy: masterNote(s, email), tracking: track });
     inboxes[email] = { settings: set, ...el, via: creds[email]?.type || null, tracking: { host: track.host, ok: track.ok, opens: Boolean(set.trackOpens), clicks: Boolean(set.trackClicks) }, sentToday: st.sentToday || 0, todayLimit: todayLimit(set, st.firstDay, zonedNow(new Date(), set.timezone).day) };
   }
   return { s, inboxes };
@@ -207,7 +207,7 @@ export function connectApiRouter() {
           const st = await store.inboxStats(ws, { today: `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`, weekAgo: new Date(Date.now() - 864e5).toISOString() });
           sentToday = Object.entries(st).filter(([e]) => inboxAllowed(req.key, e)).reduce((t, [, x]) => t + x.sentToday, 0);
         }
-        return { enabled: s.master.enabled, sentToday };
+        return { enabled: s.master.enabled, domains: s.master.domains, sentToday };
       }),
       part(async () => {
         if (!acc.configured) return { unread: null };
@@ -491,8 +491,18 @@ export function connectApiRouter() {
   w.put('/sending/master', need('send'), wrap(async (req, res) => {
     if (typeof req.body?.enabled !== 'boolean') throw fail(400, 'Send { "enabled": true | false }.', 'bad_request');
     if (req.body.enabled && localSafe()) throw fail(403, 'Sending can not be switched on on this local copy (LOCAL_SAFE=1).', 'local_safe');
-    await setMaster(req.ws.uuid, req.body.enabled, `api:${req.key.name}`);
-    console.log(`connect: master Sending ${req.body.enabled ? 'ON' : 'OFF'} for ${req.ws.uuid} by key ${req.key.name}`);
+    // A key limited to some domains or inboxes switches only its own domains; "domains" picks some of them.
+    const whole = req.key.scopes.domains.includes('*') || req.key.scopes.inboxes.includes('*');
+    let domains;
+    if (req.body.domains !== undefined) {
+      domains = cleanDomains(req.body.domains);
+      if (!domains) throw fail(400, 'Send "domains" as a list of domains, like ["holacasalibre.com"].', 'bad_request');
+      if (domains.some((d) => !domainAllowed(req.key, d))) throw fail(403, 'This key may not switch sending for one of these domains.', 'out_of_scope');
+    } else if (!whole) {
+      domains = cleanDomains([...req.key.scopes.domains, ...req.key.scopes.inboxes.map((e) => e.split('@')[1])]);
+    }
+    await setMaster(req.ws.uuid, req.body.enabled, `api:${req.key.name}`, { domains: domains || undefined });
+    console.log(`connect: master Sending ${req.body.enabled ? 'ON' : 'OFF'} for ${req.ws.uuid}${domains ? ` (${domains.join(', ')})` : ''} by key ${req.key.name}`);
     emit(req.ws.uuid, 'settings.changed', { what: 'sending.master', enabled: req.body.enabled, by: req.key.name });
     res.json(await sendingView(req));
   }));
@@ -745,7 +755,9 @@ export function connectOwnerRouter() {
     try {
       if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'Send { "enabled": true | false }.' });
       if (req.body.enabled && localSafe()) return res.status(403).json({ error: 'Sending can not be switched on on this local copy (LOCAL_SAFE=1).', code: 'local_safe' });
-      const s = await setMaster(req.workspace.uuid, req.body.enabled, req.who.email || 'admin');
+      let domains;
+      if (req.body.domains !== undefined && !(domains = cleanDomains(req.body.domains))) return res.status(400).json({ error: 'Send "domains" as a list of domains, like ["holacasalibre.com"].' });
+      const s = await setMaster(req.workspace.uuid, req.body.enabled, req.who.email || 'admin', { domains });
       emit(req.workspace.uuid, 'settings.changed', { what: 'sending.master', enabled: req.body.enabled, by: req.who.email });
       res.json({ master: s.master });
     } catch (e) { err(res, e); }
