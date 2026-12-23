@@ -529,10 +529,13 @@ describe('campaigns and the sender', () => {
     expect(camp.stats).toMatchObject({ recipients: 1, sent: 1, delivered: 1 });
   });
 
-  it('stops the sequence on a reply', async () => {
+  it('stops the sequence on a reply, also while sending is switched off', async () => {
     const d = deps(new Date('2027-01-05T15:00:00Z'));
     d.received = async () => [{ from_address_email: 'ana@inmo.com.py', subject: 'Re: Hola', timestamp_email: '2027-01-05T14:00:00Z', body: { text: 'interested' } }];
-    await tickWorkspace(wsA.uuid, d);
+    await setMaster(wsA.uuid, false, 'test');
+    const before = sent.filter((x) => !/^Campaign reply/.test(x.msg.subject)).length;
+    expect(await tickWorkspace(wsA.uuid, d)).toBe('off');
+    expect(sent.filter((x) => !/^Campaign reply/.test(x.msg.subject))).toHaveLength(before); // no campaign email while off
     const log = (await api('get', `/workspaces/${wsA.uuid}/send-log`)).body.entries[0];
     expect(log.status).toBe('replied');
     const r = (await api('get', `/workspaces/${wsA.uuid}/campaigns/${campaignId}/recipients`)).body.recipients[0];

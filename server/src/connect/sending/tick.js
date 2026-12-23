@@ -97,11 +97,13 @@ export async function forwardReply(ws, s, deps, inbox, m) {
 /** One workspace. Returns a short word of what happened (tests, logs). */
 export async function tickWorkspace(ws, deps) {
   const s = await getSending(ws);
-  if (!s.master.enabled) return 'off';
-  if (!(await tablesReady())) return 'needs_db_setup';
+  const tablesOk = await tablesReady();
   const now = deps.now();
   const nowIso = now.toISOString();
-  await checkReplies(ws, s, deps, nowIso).catch((e) => { st.lastError = { at: nowIso, message: `replies: ${e.message}` }; });
+  // Replies and bounces are ALWAYS tracked (and replies forwarded), also while sending is switched off (owner, 2026-12-23).
+  if (tablesOk) await checkReplies(ws, s, deps, nowIso).catch((e) => { st.lastError = { at: nowIso, message: `replies: ${e.message}` }; });
+  if (!s.master.enabled) return 'off';
+  if (!tablesOk) return 'needs_db_setup';
   const campaigns = await store.activeCampaigns(ws);
   if (!campaigns.length) return 'idle';
   const [accounts, creds, dnc] = await Promise.all([deps.accounts(ws).catch(() => []), getCreds(ws), getDnc(ws)]);
