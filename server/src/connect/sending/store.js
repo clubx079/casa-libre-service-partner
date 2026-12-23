@@ -22,6 +22,8 @@ export function cleanCampaign(input = {}, current = null, { allowedInbox = () =>
     subject: String(s?.subject || '').trim().slice(0, 300),
     body: String(s?.body || '').slice(0, 20000),
     delayDays: i === 0 ? 0 : Math.max(0, Math.min(60, Math.floor(Number(s?.delayDays) || 0))),
+    // 'casa-libre' = the Casa-Libre email design (render.js); its reply button = { word, fill }.
+    ...(s?.design === 'casa-libre' ? { design: 'casa-libre', button: { word: String(s?.button?.word || '').trim().slice(0, 30), fill: String(s?.button?.fill || '').slice(0, 500) } } : {}),
   }));
   steps.forEach((s, i) => { if (!s.subject && i === 0) errors.push('Step 1 needs a subject.'); if (!s.body.trim()) errors.push(`Step ${i + 1} needs a body.`); });
   const sch = b.schedule || {};

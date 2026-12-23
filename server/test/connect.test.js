@@ -10,6 +10,7 @@ import { paidRaiseProblem, scheduleRaiseProblem } from '../src/connect/guards.js
 import { judge, setDnsResolver } from '../src/connect/dns.js';
 import { eligibility, todayLimit, inWindow, onDnc, cleanInbox, cleanSafety, INBOX_DEFAULTS, SAFETY_DEFAULTS, setMaster, saveCreds, saveSending } from '../src/connect/sending/settings.js';
 import { renderEmail } from '../src/connect/sending/render.js';
+import { cleanCampaign } from '../src/connect/sending/store.js';
 import { diffSnapshots } from '../src/connect/bus.js';
 import { setConnectDb } from '../src/connect/db.js';
 import { tickWorkspace, sendingTick, _resetTick } from '../src/connect/sending/tick.js';
@@ -165,6 +166,39 @@ describe('sending rules', () => {
     expect(m.html).toContain('https://lg.example/t/c/');
     expect(`${m.text} ${m.html}`).not.toMatch(/unsubscribe|opt[- ]?out|darse de baja/i);
     expect(renderEmail({ subject: 's', body: 'b' }, {}, {}).html).not.toMatch(/<img/);
+  });
+});
+
+describe('Casa-Libre email design', () => {
+  const body = 'Hola {{company}},\n\nMostrá tu empresa en Casa-Libre.\n\nCasa-Libre es el marketplace de Paraguay.\n\nCon un anuncio:\n- Apareces en tu zona\n- Te escriben a WhatsApp\n\nRespondé SÍ.\n\nSaludos,\nGabriela Gómez';
+  const step = { subject: 'Tu empresa', body, design: 'casa-libre', button: { word: 'SÍ', fill: 'Nombre de la empresa:' } };
+  it('renders the logo, the black box with checked items, the reply button to the sending inbox and the sign-off', () => {
+    const m = renderEmail(step, { company: 'CLIN' }, { trackOpens: true, trackClicks: true }, { base: 'https://track.x.com', id: 'abc' }, { from: 'gabriela@x.com' });
+    expect(m.html).toContain('casa-libre<span');
+    expect(m.html).toContain('Hola CLIN,');
+    expect(m.html).toContain('background:#111');
+    expect(m.html).toContain('Apareces en tu zona');
+    expect(m.html).not.toContain('- Apareces');
+    expect(m.html).toContain('mailto:gabriela@x.com?subject=S%C3%8D%20-%20Tu%20empresa');
+    expect(m.html).toContain('Responder SÍ');
+    expect(m.html).toContain('Saludos,<br>Gabriela Gómez');
+    expect(m.html).toContain('https://track.x.com/t/c/abc?u=');
+    expect(m.html).not.toMatch(/href="mailto:[^"]*track\.x\.com/);
+    expect(m.html).toContain('https://track.x.com/t/o/abc.gif');
+    expect(m.text).toContain('- Apareces en tu zona');
+    expect(m.html).not.toMatch(/unsubscribe|\bbaja\b|darse de baja/i);
+  });
+  it('without tracking the links go straight to the site, and without a sending inbox there is no button', () => {
+    const m = renderEmail(step, {}, {}, {});
+    expect(m.html).toContain('href="https://casa-libre.com.py/?utm_source=email');
+    expect(m.html).not.toContain('mailto:');
+    expect(m.html).not.toContain('<img');
+  });
+  it('campaign steps keep the design and button; other steps stay plain', () => {
+    const { value } = cleanCampaign({ name: 'c', inboxes: ['a@x.com'], steps: [step, { subject: 's', body: 'b', delayDays: 2 }] });
+    expect(value.steps[0]).toMatchObject({ design: 'casa-libre', button: { word: 'SÍ', fill: 'Nombre de la empresa:' } });
+    expect(value.steps[1].design).toBeUndefined();
+    expect(renderEmail(value.steps[1], {}, {}).html).toContain('font-family:Arial');
   });
 });
 

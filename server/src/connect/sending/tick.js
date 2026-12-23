@@ -151,7 +151,7 @@ export async function tickWorkspace(ws, deps) {
       for (const i of pool) { set = await ready(i); if (set) { inbox = i; break; } }
       if (!inbox) continue;
       const log = { id: (await import('node:crypto')).randomUUID(), workspace_uuid: ws, campaign_id: c.id, recipient_id: r.id, recipient: email, inbox, step: r.step };
-      const msg = renderEmail(step, r, set, { base: trackingBase(tracking, inbox), id: log.id });
+      const msg = renderEmail(step, r, set, { base: trackingBase(tracking, inbox), id: log.id }, { from: inbox });
       try {
         const res = await deps.send(mailerConnection(creds[inbox]), { from: inbox, fromName: set.senderName || undefined, to: [email], subject: msg.subject, text: msg.text, html: msg.html });
         await store.insertLog({ ...log, subject: msg.subject, status: 'delivered', message_id: res?.id || null, sent_at: nowIso });

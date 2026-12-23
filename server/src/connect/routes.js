@@ -525,7 +525,10 @@ export function connectApiRouter() {
       base = trackingBase(t, inbox);
       if (!base) throw fail(409, `Tracking address ${trackingHostFor(domainOfInbox(inbox))} is not working yet: ${t.domains[domainOfInbox(inbox)]?.error || 'not checked'}`, 'tracking_not_ready');
     }
-    const msg = renderEmail({ subject: req.body?.subject || 'Test from Lead Gen', body: req.body?.body || `This is a test email from ${inbox}, sent by the Lead Gen sending system.` }, { name: 'Test' }, track ? { ...set, trackOpens: true, trackClicks: true } : { ...set, trackOpens: false, trackClicks: false }, { base, id: logId });
+    // design / button / recipient: preview a campaign step exactly as a lead would get it ({ design: 'casa-libre', button: { word, fill } }).
+    const tr = req.body?.recipient && typeof req.body.recipient === 'object' ? req.body.recipient : {};
+    const testStep = { subject: req.body?.subject || 'Test from Lead Gen', body: req.body?.body || `This is a test email from ${inbox}, sent by the Lead Gen sending system.`, ...(req.body?.design === 'casa-libre' ? { design: 'casa-libre', button: req.body?.button || null } : {}) };
+    const msg = renderEmail(testStep, { name: String(tr.name || 'Test').slice(0, 120), company: String(tr.company || '').slice(0, 120), city: String(tr.city || '').slice(0, 120) }, track ? { ...set, trackOpens: true, trackClicks: true } : { ...set, trackOpens: false, trackClicks: false }, { base, id: logId }, { from: inbox });
     const { sendMail } = await import('../mailer/index.js');
     const r2 = await sendMail(conn, { from: inbox, fromName: set.senderName || undefined, to: [to], subject: msg.subject, text: msg.text, html: msg.html });
     if (await tablesReady().catch(() => false)) await store.insertLog({ id: logId, workspace_uuid: req.ws.uuid, recipient: to, inbox, subject: msg.subject, status: 'test', test: true, message_id: r2?.id || null, sent_at: new Date().toISOString() });
